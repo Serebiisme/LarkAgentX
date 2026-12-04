@@ -1,8 +1,8 @@
-import { ArrowDownToLine, Eraser, Loader2, MessagesSquare, Search, Send } from 'lucide-react'
+import { ArrowDownToLine, BellOff, Eraser, Loader2, Mail, MailOpen, MessagesSquare, Search, Send } from 'lucide-react'
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type Account, type Chat, type Message, type Topic, api, enc } from '../api'
 import { Link, navigate } from '../router'
-import { Avatar, Button, Empty, Switch, Tag, Tip, attempt, cn, fmtDay, fmtTime, toast, typeLabel, usePoll } from '../ui'
+import { Avatar, Button, ContextMenuContent, ContextMenuItem, ContextMenuRoot, ContextMenuSeparator, ContextMenuTrigger, Empty, Switch, Tag, Tip, attempt, cn, fmtDay, fmtTime, toast, typeLabel, usePoll } from '../ui'
 
 const CHAT_TYPE: Record<number, string> = { 1: '私聊', 2: '群聊', 3: '话题群' }
 const WIDE = '(min-width: 821px)'
@@ -10,6 +10,7 @@ const WIDE = '(min-width: 821px)'
 export function Chats({ account: a, chatId }: { account: Account; chatId: string }) {
   const [chats, setChats] = useState<Chat[] | null>(null)
   const [query, setQuery] = useState('')
+  const [onlyUnread, setOnlyUnread] = useState(false)
   const load = () => api<Chat[]>('GET', `/accounts/${enc(a.id)}/chats`).then(setChats).catch(() => {})
   useEffect(() => void load(), [a.id])
   usePoll(() => void load(), 6000)
@@ -19,24 +20,75 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
     if (!chatId && chats?.length && matchMedia(WIDE).matches) navigate(`/a/${enc(a.id)}/chats/${enc(chats[0]!.chat_id)}`, { replace: true })
   }, [chatId, chats, a.id])
 
+  const unreadCount = useMemo(() => (chats ?? []).filter((c) => c.unread).length, [chats])
+
+  useEffect(() => {
+    if (onlyUnread && unreadCount === 0) setOnlyUnread(false)
+  }, [onlyUnread, unreadCount])
+
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return q ? chats?.filter((c) => (c.name || c.chat_id).toLowerCase().includes(q)) : chats
-  }, [chats, query])
+    let list = chats
+    if (onlyUnread && list) list = list.filter((c) => c.unread)
+    return q ? list?.filter((c) => (c.name || c.chat_id).toLowerCase().includes(q)) : list
+  }, [chats, query, onlyUnread])
   const current = chats?.find((c) => c.chat_id === chatId)
+
+  const muteChat = (c: Chat) => attempt(async () => {
+    const name = c.name || c.chat_id
+    await api('PUT', `/accounts/${enc(a.id)}/chats/${enc(c.chat_id)}/mute`, { muted: true })
+    setChats((cur) => cur?.filter((x) => x.chat_id !== c.chat_id) ?? null)
+    if (c.chat_id === chatId) {
+      const remaining = (chats ?? []).filter((x) => x.chat_id !== c.chat_id)
+      if (remaining.length && matchMedia(WIDE).matches) {
+        navigate(`/a/${enc(a.id)}/chats/${enc(remaining[0]!.chat_id)}`, { replace: true })
+      } else {
+        navigate(`/a/${enc(a.id)}/chats`, { replace: true })
+      }
+    }
+    toast(`已开启免打扰并屏蔽「${name}」，需在设置中重新开启接收`)
+  })
+
+  const setUnread = (c: Chat, unread: boolean, silent = false) => attempt(async () => {
+    await api('PUT', `/accounts/${enc(a.id)}/chats/${enc(c.chat_id)}/unread`, { unread })
+    setChats((cur) => cur?.map((x) => (x.chat_id === c.chat_id ? { ...x, unread } : x)) ?? null)
+    if (!silent) {
+      toast(unread ? `已标记「${c.name || c.chat_id}」为未读` : `已标为已读`)
+    }
+  })
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(120px,36%)_minmax(0,1fr)] min-[821px]:grid-cols-[300px_minmax(0,1fr)] min-[821px]:grid-rows-1">
       <aside className="flex min-h-0 flex-col border-b border-line-1 bg-surface-1/40 min-[821px]:border-r min-[821px]:border-b-0">
-        <div className="relative shrink-0 p-3">
-          <Search className="pointer-events-none absolute top-1/2 left-6 size-3.5 -translate-y-1/2 text-fg-4" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索会话"
-            autoComplete="off"
-            className="h-8 w-full rounded-full bg-fill-2 pr-3 pl-8 text-small outline-none ring-1 ring-transparent ring-inset placeholder:text-fg-4 focus:ring-accent-ring"
-          />
+        <div className="shrink-0 p-3 pb-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-fg-4" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索会话（右键可免打扰/标未读）"
+              autoComplete="off"
+              className="h-8 w-full rounded-full bg-fill-2 pr-3 pl-8 text-small outline-none ring-1 ring-transparent ring-inset placeholder:text-fg-4 focus:ring-accent-ring"
+            />
+          </div>
+          {unreadCount > 0 && (
+            <div className="mt-2 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setOnlyUnread(false)}
+                className={cn('press h-6 rounded-full px-2.5 text-caption', !onlyUnread ? 'bg-invert text-invert-fg' : 'bg-fill-2 text-fg-2 hover:text-fg-1')}
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyUnread(true)}
+                className={cn('press h-6 rounded-full px-2.5 text-caption', onlyUnread ? 'bg-invert text-invert-fg' : 'bg-fill-2 text-fg-2 hover:text-fg-1')}
+              >
+                未读 · {unreadCount}
+              </button>
+            </div>
+          )}
         </div>
         <ul className="page-scroll min-h-0 flex-1 px-2 pb-2">
           {shown?.map((c) => {
@@ -44,19 +96,51 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
             const who = c.last_direction === 'out' ? '我： ' : c.chat_type !== 1 && c.last_sender ? `${c.last_sender}: ` : ''
             return (
               <li key={c.chat_id}>
-                <Link
-                  to={`/a/${enc(a.id)}/chats/${enc(c.chat_id)}`}
-                  className={cn('flex gap-2.5 rounded-sm px-2.5 py-2 text-fg-1 no-underline hover:bg-fill-2', c.chat_id === chatId && 'bg-fill-3 hover:bg-fill-3')}
-                >
-                  <Avatar src={c.avatar} name={name} size="lg" />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline gap-2">
-                      <span className="min-w-0 flex-1 truncate text-small font-medium">{name}</span>
-                      <span className="tabular shrink-0 text-micro text-fg-3">{fmtTime(c.last_time)}</span>
-                    </span>
-                    <span className="block truncate text-caption text-fg-3">{who}{c.last_content || '[消息]'}</span>
-                  </span>
-                </Link>
+                <ContextMenuRoot>
+                  <ContextMenuTrigger asChild>
+                    <Link
+                      to={`/a/${enc(a.id)}/chats/${enc(c.chat_id)}`}
+                      onClick={() => {
+                        if (c.unread) void setUnread(c, false, true)
+                      }}
+                      className={cn(
+                        'flex gap-2.5 rounded-sm px-2.5 py-2 text-fg-1 no-underline hover:bg-fill-2',
+                        c.chat_id === chatId && 'bg-fill-3 hover:bg-fill-3',
+                      )}
+                    >
+                      <span className="relative shrink-0">
+                        <Avatar src={c.avatar} name={name} size="lg" />
+                        {c.unread && (
+                          <span
+                            aria-label="未读"
+                            className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-danger ring-2 ring-surface-1"
+                          />
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline gap-2">
+                          <span className={cn('min-w-0 flex-1 truncate text-small', c.unread ? 'font-semibold text-fg-1' : 'font-medium')}>{name}</span>
+                          <span className="tabular shrink-0 text-micro text-fg-3">{fmtTime(c.last_time)}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className={cn('min-w-0 flex-1 truncate text-caption', c.unread ? 'text-fg-2' : 'text-fg-3')}>{who}{c.last_content || '[消息]'}</span>
+                          {c.unread && <span className="shrink-0 rounded-full bg-danger-soft px-1.5 py-0.5 text-[10px] font-medium text-danger">未读</span>}
+                        </span>
+                      </span>
+                    </Link>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem danger onSelect={() => void muteChat(c)}>
+                      <BellOff />
+                      消息免打扰（屏蔽消息）
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onSelect={() => void setUnread(c, !c.unread)}>
+                      {c.unread ? <MailOpen /> : <Mail />}
+                      {c.unread ? '标为已读' : '标记未读消息'}
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenuRoot>
               </li>
             )
           })}

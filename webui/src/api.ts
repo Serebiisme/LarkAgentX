@@ -58,6 +58,7 @@ export interface Chat {
   peer_id: string
   avatar: string
   agent_enabled: boolean
+  unread?: boolean
 }
 
 export interface Topic {
@@ -110,6 +111,8 @@ export interface Settings {
   deny_reply: string
   memory_enabled: boolean
   memory_review_at: string
+  muted_chats: string[]
+  muted_chat_items?: { chat_id: string; name: string }[]
   triggers: Triggers
 }
 
@@ -163,7 +166,13 @@ export async function login(token: string): Promise<void> {
 
 // lark web 打印的链接带 #token=(旧版是 ?token=):取出来换 cookie,地址栏里抹掉
 const linkToken = new URLSearchParams(location.hash.slice(1)).get('token') || new URLSearchParams(location.search).get('token')
-if (linkToken) history.replaceState(null, '', location.pathname)
+if (linkToken) {
+  try {
+    history.replaceState(null, '', location.pathname)
+  } catch {
+    /* sandboxed frame */
+  }
+}
 // 第一批请求等 cookie 换好再发,免得先弹出令牌输入框
 const ready: Promise<unknown> = linkToken ? login(linkToken).catch(() => undefined) : Promise.resolve()
 

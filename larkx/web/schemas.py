@@ -56,6 +56,7 @@ class SettingsIn(BaseModel):
     deny_reply: str = Field('', max_length=500)           # 不在「只处理这些发送者」里的人触发时回的话
     memory_enabled: bool = False
     memory_review_at: str = Field('00:00', pattern=r'^(([01]\d|2[0-3]):[0-5]\d)?$')   # 每日回顾时间,空 = 不回顾
+    muted_chats: List[str] = IdList
     triggers: TriggersIn = Field(default_factory=TriggersIn)
 
 
@@ -70,6 +71,14 @@ class HistoryIn(BaseModel):
 
 class ChatAgentIn(BaseModel):
     enabled: bool
+
+
+class ChatMuteIn(BaseModel):
+    muted: bool
+
+
+class ChatUnreadIn(BaseModel):
+    unread: bool
 
 
 class ResetIn(BaseModel):

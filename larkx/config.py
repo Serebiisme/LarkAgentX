@@ -30,6 +30,7 @@ DEFAULTS = {
     "deny_reply": "",
     "memory_enabled": False,
     "memory_review_at": "00:00",
+    "muted_chats": [],
     "triggers": {
         "prefix": "",
         "chat_types": [],
@@ -46,7 +47,7 @@ DEFAULTS = {
 
 # 可以按账号覆盖(web 里设置)的配置项
 SETTING_KEYS = ("agent_backend", "agent_model", "workdir", "agent_timeout", "system_prompt", "context_scope", "mark_read", "reply_in_topic",
-                "reply_mode", "reply_signature", "ack_reaction", "deny_reply", "memory_enabled", "memory_review_at", "triggers")
+                "reply_mode", "reply_signature", "ack_reaction", "deny_reply", "memory_enabled", "memory_review_at", "muted_chats", "triggers")
 
 TRIGGER_ENV = {
     "prefix": "LARKX_TRIGGER_PREFIX",
@@ -95,6 +96,10 @@ def load_config(overrides: dict = None) -> dict:
     for flag in ("mark_read", "reply_in_topic", "ack_reaction", "memory_enabled"):
         if isinstance(cfg.get(flag), str):
             cfg[flag] = _as_bool(cfg[flag])
+    if isinstance(cfg.get("muted_chats"), str):
+        cfg["muted_chats"] = _as_list(cfg["muted_chats"])
+    elif not isinstance(cfg.get("muted_chats"), list):
+        cfg["muted_chats"] = []
     triggers = dict(DEFAULTS["triggers"])
     for key, env_name in TRIGGER_ENV.items():
         v = os.environ.get(env_name)

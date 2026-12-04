@@ -7,7 +7,7 @@ from fastapi.responses import Response
 
 from ..auth import AuthExpired
 from .manager import Manager, NotFound
-from .schemas import AccountCreate, AddAccount, ChatAgentIn, CookieLogin, HistoryIn, LoginStart, MemoryIn, ResetIn, SendIn, SettingsIn
+from .schemas import AccountCreate, AddAccount, ChatAgentIn, ChatMuteIn, ChatUnreadIn, CookieLogin, HistoryIn, LoginStart, MemoryIn, ResetIn, SendIn, SettingsIn
 
 _CURSOR = re.compile(r'^(\d+)_(\d+)$')
 _IDENT = r'^[A-Za-z0-9_-]{1,64}$'
@@ -131,6 +131,14 @@ def build_router(mgr: Manager, auth_required: bool) -> APIRouter:
     @r.put('/accounts/{account_id}/chats/{chat_id}/agent')
     async def chat_agent(account_id: str, chat_id: str, body: ChatAgentIn):
         return mgr.set_chat_agent(account_id, chat_id, body.enabled)
+
+    @r.put('/accounts/{account_id}/chats/{chat_id}/mute')
+    async def chat_mute(account_id: str, chat_id: str, body: ChatMuteIn):
+        return mgr.set_chat_mute(account_id, chat_id, body.muted)
+
+    @r.put('/accounts/{account_id}/chats/{chat_id}/unread')
+    async def chat_unread(account_id: str, chat_id: str, body: ChatUnreadIn):
+        return mgr.set_chat_unread(account_id, chat_id, body.unread)
 
     @r.post('/accounts/{account_id}/chats/{chat_id}/reset')
     async def chat_reset(account_id: str, chat_id: str, body: ResetIn = None):

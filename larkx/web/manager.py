@@ -226,6 +226,14 @@ class Manager:
         account_id = self.require(account_id)
         cfg = accounts.get_settings(account_id)
         meta = accounts.read_meta(account_id)
+        muted_ids = [str(c) for c in (cfg.get('muted_chats') or []) if str(c).strip()]
+        st = self.storage(account_id)
+        chat_names = {str(c.chat_id): c.name for c in st.list_chats(limit=1000) if c.name}
+        saved_names = meta.get('muted_chat_names') or {}
+        muted_items = [
+            {'chat_id': cid, 'name': chat_names.get(cid) or saved_names.get(cid) or cid}
+            for cid in muted_ids
+        ]
         return {
             'remark': meta.get('name') or '',
             'autostart': bool(meta.get('autostart')),
@@ -243,6 +251,8 @@ class Manager:
             'deny_reply': cfg['deny_reply'],
             'memory_enabled': bool(cfg['memory_enabled']),
             'memory_review_at': cfg['memory_review_at'],
+            'muted_chats': muted_ids,
+            'muted_chat_items': muted_items,
             'triggers': cfg['triggers'],
         }
 
@@ -282,6 +292,47 @@ class Manager:
         accounts.update_meta(account_id, settings=settings)
         self._apply_running(account_id)
         return {'agent_enabled': enabled}
+
+    def set_chat_mute(self, account_id: str, chat_id: str, muted: bool) -> dict:
+        """按会话开启/关闭消息免打扰（屏蔽消息接收与展示，需在设置中重新开启恢复）。"""
+        account_id = self.require(account_id)
+        chat_id = str(chat_id)
+        meta = accounts.read_meta(account_id)
+        settings = dict(meta.get('settings') or {})
+        current = [str(c) for c in (accounts.get_settings(account_id).get('muted_chats') or []) if str(c).strip()]
+        muted_list = [c for c in current if c != chat_id]
+        saved_names = dict(meta.get('muted_chat_names') or {})
+        unread_list = [str(c) for c in (meta.get('unread_chats') or []) if str(c).strip()]
+        if muted:
+            muted_list.append(chat_id)
+            unread_list = [c for c in unread_list if c != chat_id]
+            for c in self.storage(account_id).list_chats(limit=1000):
+                if str(c.chat_id) == chat_id and c.name:
+                    saved_names[chat_id] = c.name
+                    break
+        else:
+            saved_names.pop(chat_id, None)
+        settings['muted_chats'] = muted_list
+        accounts.update_meta(
+            account_id,
+            settings=settings,
+            muted_chat_names=saved_names,
+            unread_chats=unread_list,
+        )
+        self._apply_running(account_id)
+        return {'muted': muted, 'muted_chats': muted_list}
+
+    def set_chat_unread(self, account_id: str, chat_id: str, unread: bool) -> dict:
+        """手动标记或取消会话未读状态。"""
+        account_id = self.require(account_id)
+        chat_id = str(chat_id)
+        meta = accounts.read_meta(account_id)
+        current = [str(c) for c in (meta.get('unread_chats') or []) if str(c).strip()]
+        unread_list = [c for c in current if c != chat_id]
+        if unread:
+            unread_list.append(chat_id)
+        accounts.update_meta(account_id, unread_chats=unread_list)
+        return {'unread': unread}
 
     def _session_key(self, cfg: dict, chat_id: str, anchor: str) -> str:
         scope = cfg['context_scope']
@@ -575,20 +626,24 @@ class Manager:
         st = self.storage(account_id)
         counts = st.message_counts()
         days = st.daily_counts(7)
-        names = {c.chat_id: c.name for c in st.list_chats(limit=1000)}
+        muted = {str(c) for c in (accounts.get_settings(account_id).get('muted_chats') or [])}
+        all_chats = st.list_chats(limit=1000)
+        names = {c.chat_id: c.name for c in all_chats}
+        visible_chats = [c for c in all_chats if str(c.chat_id) not in muted]
+        recent_rows = [m for m in st.recent_messages(limit=40) if str(m.chat_id) not in muted][:12]
         return {
             'counts': {'in': counts.get('in', 0), 'out': counts.get('out', 0)},
-            'chats': len(st.list_chats(limit=1000)),
+            'chats': len(visible_chats),
             'sessions': [{
                 'key': s.session_key, 'chat_id': s.chat_id, 'anchor': s.anchor, 'started': bool(s.started),
                 'msg_count': s.msg_count,
                 'last_active': s.last_active.strftime('%m-%d %H:%M') if s.last_active else '',
-            } for s in st.list_sessions(limit=20)],
+            } for s in st.list_sessions(limit=20) if str(s.chat_id) not in muted],
             'recent': [{
                 'id': m.id, 'time': m.create_time, 'direction': m.direction, 'chat_id': m.chat_id, 'chat': m.chat_name or names.get(m.chat_id) or m.chat_id,
                 'sender': m.sender_name or m.sender_id, 'sender_id': m.sender_id, 'type': m.msg_type_name,
                 'content': (m.content or '')[:200],
-            } for m in st.recent_messages(limit=12)],
+            } for m in recent_rows],
             'days': days,
         }
 
@@ -600,12 +655,17 @@ class Manager:
     def chats(self, account_id: str) -> list:
         account_id = self.require(account_id)
         me = LarkAuth(account_id).user_id
-        triggers = accounts.get_settings(account_id)['triggers']
-        out = self.storage(account_id).chat_summaries(me=me)
+        cfg = accounts.get_settings(account_id)
+        triggers = cfg['triggers']
+        muted = {str(c) for c in (cfg.get('muted_chats') or [])}
+        unread = {str(c) for c in (accounts.read_meta(account_id).get('unread_chats') or [])}
+        raw = self.storage(account_id).chat_summaries(me=me)
+        out = [c for c in raw if str(c['chat_id']) not in muted]
         for c in out:
             kind, ident = ('user', c['peer_id']) if c['chat_type'] == 1 and c['peer_id'] else ('chat', c['chat_id'])
             c['avatar'] = f'/api/accounts/{account_id}/avatars/{kind}/{ident}'
             c['agent_enabled'] = self._agent_enabled(triggers, c['chat_id'])
+            c['unread'] = str(c['chat_id']) in unread
         return out
 
     def topics(self, account_id: str, chat_id: str) -> list:

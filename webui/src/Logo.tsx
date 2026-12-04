@@ -1,15 +1,24 @@
 import { useId } from 'react'
 
-/**
- * LarkAgentX 的标志： 飞书的三色小鸟，翅膀换成一颗 AI 的星光。
- * 深色头翼跟随主题（--logo-head），其余两色固定。
- */
+/** Lark AI 标志：蓝青渐变圆角方标 + 飞翼剪影 + AI 星芒 */
 export function Mark({ className, size = 24 }: { className?: string; size?: number }) {
+  const id = useId().replace(/:/g, '')
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true" className={className}>
-      <path fill="#3370ff" d="M5 24C12 31.2 20 36.6 28.5 40.5 36 44 44.3 43.8 50.8 39.2 46.6 49.6 36.6 56.5 25.5 56.5 14.2 56.5 5 48.8 5 38.8Z" />
-      <path style={{ fill: 'var(--logo-head)' }} d="M28.5 40.5C33.2 36.6 38 30.8 43 27.6 47.2 25 52.4 23.9 59.6 24.4 56.6 27 54.1 31.6 51.6 36 46.8 44.6 36.8 46.4 28.5 40.5Z" />
-      <path fill="#00d6b9" d="M28.5 3C30.12 15.35 31.58 17.08 42 19 31.58 20.92 30.12 22.65 28.5 35 26.88 22.65 25.42 20.92 15 19 25.42 17.08 26.88 15.35 28.5 3Z" />
+      <defs>
+        <linearGradient id={`la-bg-${id}`} x1="8" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1d4ed8" />
+          <stop offset="55%" stopColor="#2563eb" />
+          <stop offset="100%" stopColor="#06b6d4" />
+        </linearGradient>
+        <linearGradient id={`la-w-${id}`} x1="16" y1="18" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="100%" stopColor="#dbeafe" />
+        </linearGradient>
+      </defs>
+      <rect x="4" y="4" width="56" height="56" rx="16" fill={`url(#la-bg-${id})`} />
+      <path fill={`url(#la-w-${id})`} d="M16 37.5L44.5 18.5C46 17.5 47.7 19.1 46.8 20.6L34.2 46.2C33.4 47.8 31.1 47.7 30.4 46L27.1 38.2L17.2 40.3C15.4 40.7 14.5 38.5 16 37.5Z" />
+      <path fill="#5eead4" d="M23.5 13.5C24.3 18.2 25.1 19 29.8 19.8C25.1 20.6 24.3 21.4 23.5 26.1C22.7 21.4 21.9 20.6 17.2 19.8C21.9 19 22.7 18.2 23.5 13.5Z" />
     </svg>
   )
 }
@@ -24,13 +33,13 @@ export function FooterName({ className }: { className?: string }) {
           <circle cx="2.5" cy="2.5" r="1.25" fill="currentColor" />
         </pattern>
         <linearGradient id={`g${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="currentColor" stopOpacity=".1" />
-          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+          <stop offset="0%" stopColor="currentColor" stopOpacity=".1" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
         </linearGradient>
       </defs>
       {[`url(#g${id})`, `url(#d${id})`].map((fill) => (
         <text key={fill} x="0" y="150" textLength={1000} lengthAdjust="spacing" fill={fill} style={{ fontFamily: 'var(--font-sans)', fontSize: 188, fontWeight: 700, letterSpacing: '-0.04em' }}>
-          LarkAgentX
+          Lark AI
         </text>
       ))}
     </svg>

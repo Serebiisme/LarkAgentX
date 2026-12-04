@@ -1,5 +1,5 @@
 import { X } from 'lucide-react'
-import { Dialog as RDialog, DropdownMenu as RMenu, Switch as RSwitch, Tooltip as RTooltip } from 'radix-ui'
+import { ContextMenu as RContextMenu, Dialog as RDialog, DropdownMenu as RMenu, Switch as RSwitch, Tooltip as RTooltip } from 'radix-ui'
 import {
   type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type TextareaHTMLAttributes,
   forwardRef, useEffect, useRef, useState, useSyncExternalStore,
@@ -298,6 +298,32 @@ export function MenuItem({ children, onSelect }: { children: ReactNode; onSelect
   )
 }
 export const MenuSeparator = () => <RMenu.Separator className="my-1 h-px bg-line-1" />
+
+export const ContextMenuRoot = RContextMenu.Root
+export const ContextMenuTrigger = RContextMenu.Trigger
+export function ContextMenuContent({ children }: { children: ReactNode }) {
+  return (
+    <RContextMenu.Portal>
+      <RContextMenu.Content className="pop-in z-50 min-w-48 rounded-md p-1 menu-panel">
+        {children}
+      </RContextMenu.Content>
+    </RContextMenu.Portal>
+  )
+}
+export function ContextMenuItem({ children, onSelect, danger }: { children: ReactNode; onSelect: () => void; danger?: boolean }) {
+  return (
+    <RContextMenu.Item
+      onSelect={onSelect}
+      className={cn(
+        'flex min-h-8 cursor-pointer items-center gap-2 rounded-sm px-2.5 py-1.5 text-small outline-none data-[highlighted]:bg-fill-2 [&_svg]:size-3.5',
+        danger ? 'text-danger data-[highlighted]:bg-danger-soft' : 'text-fg-1',
+      )}
+    >
+      {children}
+    </RContextMenu.Item>
+  )
+}
+export const ContextMenuSeparator = () => <RContextMenu.Separator className="my-1 h-px bg-line-1" />
 
 export const TooltipProvider = RTooltip.Provider
 export function Tip({ label, children }: { label: string; children: ReactNode }) {

@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronRight, Trash2, X } from 'lucide-react'
+import { ArrowRight, Bell, ChevronRight, Trash2, X } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
 import { type Account, type Person, type Runtime, type Settings, type Triggers, api, enc } from '../api'
 import { Link, navigate } from '../router'
@@ -10,6 +10,7 @@ const SECTIONS = [
   { id: 'account', label: '账号' },
   { id: 'agent', label: 'Agent' },
   { id: 'reply', label: '回复方式' },
+  { id: 'muted', label: '消息免打扰' },
   { id: 'triggers', label: '触发规则' },
   { id: 'memory', label: '长期记忆' },
   { id: 'danger', label: '危险操作' },
@@ -156,13 +157,23 @@ export function SettingsPage({ account: a }: { account: Account }) {
   const save = () => attempt(async () => {
     setSaving(true)
     try {
-      const r = await api<{ applied: boolean }>('PUT', `/accounts/${enc(a.id)}/settings`, s)
+      const { muted_chat_items: _ignore, ...payload } = s
+      const r = await api<{ applied: boolean }>('PUT', `/accounts/${enc(a.id)}/settings`, payload)
       setSaved(s)
       await refresh()
       toast(r.applied ? '已保存，对运行中的账号立即生效' : '已保存')
     } finally {
       setSaving(false)
     }
+  })
+
+  const unmuteChat = (chatId: string, name: string) => attempt(async () => {
+    await api('PUT', `/accounts/${enc(a.id)}/chats/${enc(chatId)}/mute`, { muted: false })
+    const nextIds = (s.muted_chats ?? []).filter((id) => id !== chatId)
+    const nextItems = (s.muted_chat_items ?? []).filter((item) => item.chat_id !== chatId)
+    setS((cur) => (cur ? { ...cur, muted_chats: nextIds, muted_chat_items: nextItems } : cur))
+    setSaved((cur) => (cur ? { ...cur, muted_chats: nextIds, muted_chat_items: nextItems } : cur))
+    toast(`已重新开启「${name}」的消息接收`)
   })
 
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -312,6 +323,32 @@ export function SettingsPage({ account: a }: { account: Account }) {
                   />
                 </div>
               </div>
+            </Card>
+          </Section>
+
+          <Section id="muted" title="消息免打扰" note="已屏蔽的会话不会再接收或入库新消息，也不会触发 Agent；点击「重新开启」后立即恢复接收。">
+            <Card className="p-5">
+              {(s.muted_chat_items ?? []).length === 0 ? (
+                <p className="text-small text-fg-3">当前没有屏蔽的会话。在「聊天记录」左侧会话列表单元上右键，可选择「消息免打扰（屏蔽消息）」。</p>
+              ) : (
+                <ul className="divide-y divide-line-1">
+                  {(s.muted_chat_items ?? []).map((item) => (
+                    <li key={item.chat_id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Avatar src={`/api/accounts/${enc(a.id)}/avatars/chat/${enc(item.chat_id)}`} name={item.name} size="sm" />
+                        <div className="min-w-0">
+                          <div className="truncate text-small font-medium">{item.name}</div>
+                          <div className="truncate font-mono text-caption text-fg-3">{item.chat_id}</div>
+                        </div>
+                      </div>
+                      <Button size="sm" variant="secondary" onClick={() => void unmuteChat(item.chat_id, item.name)}>
+                        <Bell />
+                        重新开启
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Card>
           </Section>
 

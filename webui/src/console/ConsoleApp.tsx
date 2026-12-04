@@ -141,7 +141,7 @@ function Shell({ path }: { path: string }) {
       <header className="relative flex h-14 shrink-0 items-center gap-2 px-4">
         <Link to="/" aria-label="回到主页" className="flex shrink-0 items-center gap-2 no-underline">
           <Mark size={26} />
-          <span className="hidden text-body font-medium tracking-tight sm:inline">LarkAgentX</span>
+          <span className="text-body font-semibold tracking-tight">Lark AI</span>
         </Link>
         {loaded && accounts.length > 0 && (
           <>

@@ -166,6 +166,9 @@ class Listener:
         async def on_message(msg, catchup=False):
             """返回这条是不是第一次入库。catchup: 补收回来的,发送时间太久的只入库不交给 agent。"""
             chat_id = msg['chat_id']
+            muted = {str(c) for c in (cfg.get('muted_chats') or [])}
+            if str(chat_id) in muted:
+                return False
             chat_type = msg.get('chat_type', 0)
             is_own = str(msg['from_id']) == str(auth.user_id)
             sender_key = (msg['from_id'], chat_id)
@@ -271,6 +274,9 @@ class Listener:
         每个会话从 since 之前本地最后一条往后数,只拉本地缺的 position。"""
         st, client = self.storage, self.client
         chats = await asyncio.to_thread(client.feed_chats, since - 60)
+        muted = {str(c) for c in (self.cfg.get('muted_chats') or [])}
+        if muted:
+            chats = [c for c in chats if str(c) not in muted]
         if not chats:
             return
         latest = await asyncio.to_thread(client.last_positions, chats)
