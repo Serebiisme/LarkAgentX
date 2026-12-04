@@ -17,6 +17,7 @@ SESSIONS_PATH = DATA_DIR / 'agent_sessions.json'
 BACKENDS = {
     'claude': {'label': 'Claude Code', 'binary': 'claude'},
     'codex': {'label': 'Codex', 'binary': 'codex'},
+    'antigravity': {'label': 'Antigravity', 'binary': 'agy'},
     'none': {'label': '不接入 agent(仅入库)', 'binary': ''},
 }
 
@@ -68,8 +69,9 @@ class AgentBackend:
 
 
 class CliBackend(AgentBackend):
-    """把 prompt 经 stdin 交给本地 coding agent CLI,按 session_key 持久续聊。子类只管命令行和输出解析。"""
+    """把 prompt 经 stdin(或命令行参数)交给本地 coding agent CLI,按 session_key 持久续聊。子类只管命令行和输出解析。"""
     binary = ''
+    uses_stdin = True
 
     def __init__(self, storage=None, cfg: dict=None, account_id: str=None):
         self.account_id = accounts.normalize(account_id)
@@ -144,16 +146,17 @@ class CliBackend(AgentBackend):
         if workdir and not os.path.isdir(workdir):
             self.log.error(f'agent 工作目录不存在: {workdir}')
             return ''
-        args = [exe] + self.build_args(sess)
+        args = [exe] + (self.build_args(sess) if self.uses_stdin else self.build_args(sess, prompt))
         preview = prompt.replace('\n', ' ')[:300]
-        self.log.info(f'调 agent [{session_key}]: {" ".join(args)} << {preview}' + ('…' if len(prompt) > 300 else ''))
+        logged_args = [a if not a.startswith('--print=') else '--print=<prompt>' for a in args]
+        self.log.info(f'调 agent [{session_key}]: {" ".join(logged_args)} << {preview}' + ('…' if len(prompt) > 300 else ''))
         # 告诉 agent 里调用的 lark 命令:这是 agent 发的(加署名、标记),在哪个会话里(定时任务记到这个会话)
         env = {**os.environ, 'PATH': _agent_path(), 'LARKX_AGENT': '1', 'LARKX_ACCOUNT': self.account_id,
                'LARKX_CHAT_ID': chat_id or '', 'LARKX_ANCHOR': anchor or ''}
         try:
             proc = await asyncio.create_subprocess_exec(
                 *args,
-                stdin=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.PIPE if self.uses_stdin else asyncio.subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=workdir,
@@ -165,7 +168,8 @@ class CliBackend(AgentBackend):
             return ''
         timeout = int(self.cfg.get('agent_timeout') or 0) or None
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(prompt.encode('utf-8')), timeout)
+            stdin_bytes = prompt.encode('utf-8') if self.uses_stdin else None
+            stdout, stderr = await asyncio.wait_for(proc.communicate(stdin_bytes), timeout)
         except asyncio.TimeoutError:
             _kill_tree(proc)
             await proc.wait()
@@ -269,6 +273,56 @@ class CodexBackend(CliBackend):
         return text, thread_id
 
 
+ANTIGRAVITY_FLAGS = ['--dangerously-skip-permissions', '--output-format', 'json']
+
+
+class AntigravityBackend(CliBackend):
+    """Antigravity CLI (agy --print=... --output-format json): 会话 id 由 agy 返回(conversation_id),首轮跑完再记下来。"""
+    name = 'antigravity'
+    binary = 'agy'
+    uses_stdin = False
+
+    def _new_session_id(self, session_key: str, stable: bool) -> str:
+        return ''
+
+    def _key(self, session_key: str) -> str:
+        return 'antigravity|' + session_key
+
+    def model_args(self) -> list:
+        model = self.cfg.get('agent_model')
+        return ['--model', model] if model else []
+
+    def build_args(self, sess: dict, prompt: str='') -> list:
+        args = list(ANTIGRAVITY_FLAGS) + self.model_args()
+        if sess['started'] and sess['id']:
+            args += ['--resume', sess['id']]
+        args.append(f'--print={prompt}')
+        return args
+
+    def parse(self, stdout: str, sess: dict) -> tuple:
+        conv_id, text = '', ''
+        for chunk in [stdout] + list(reversed(stdout.splitlines())):
+            chunk = chunk.strip()
+            if not chunk.startswith('{'):
+                continue
+            try:
+                ev = json.loads(chunk)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            conv_id = ev.get('conversation_id') or ev.get('session_id') or ''
+            resp = ev.get('response')
+            if resp is None:
+                resp = ev.get('result') or ev.get('text') or ''
+            text = str(resp).strip()
+            status = ev.get('status')
+            if status and str(status).upper() != 'SUCCESS':
+                self.log.warning(f'antigravity 本轮状态异常({status}): {str(ev.get("error") or text)[:300]}')
+            break
+        return text, conv_id
+
+
 class NullBackend(AgentBackend):
     name = 'none'
 
@@ -284,4 +338,6 @@ def get_backend(name: str=None, storage=None, cfg: dict=None, account_id: str=No
         return ClaudeCodeBackend(storage=storage, cfg=cfg, account_id=account_id)
     if name == 'codex':
         return CodexBackend(storage=storage, cfg=cfg, account_id=account_id)
+    if name == 'antigravity':
+        return AntigravityBackend(storage=storage, cfg=cfg, account_id=account_id)
     return NullBackend()
