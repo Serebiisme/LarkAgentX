@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from datetime import datetime
 from xml.sax.saxutils import escape, quoteattr
@@ -17,6 +18,23 @@ SEND_HELP = ('lark send 的其他用法: -m 按 markdown 发(代码块、列表�
 # 太久以前的消息(重启后排队里剩下的、补收回来的)只入库不回复,免得回复几个小时前的事
 STALE_SECONDS = 600
 REVIEW_KEY = 'memory-review'
+_LEADING_MENTION = re.compile(r'^(?:@[^\s@]+[\s\u200b]+)+')
+
+
+def _strip_leading_mentions(content: str) -> str:
+    """去掉消息开头连续的 @xxx 提及，便于同时使用 @我 与触发前缀/命令。"""
+    return _LEADING_MENTION.sub('', (content or '').strip()).lstrip()
+
+
+def _matches_prefix(content: str, prefix: str) -> bool:
+    if not prefix:
+        return True
+    c = (content or '').strip()
+    if c.startswith(prefix):
+        return True
+    if not prefix.startswith('@'):
+        return _strip_leading_mentions(c).startswith(prefix)
+    return False
 
 
 def _ts(msg: dict) -> str:
@@ -119,7 +137,7 @@ class AgentDispatcher:
         chat_id = str(msg.get('chat_id'))
         sender_id = str(msg.get('from_id'))
         type_name = {1: 'p2p', 2: 'group', 3: 'topic_group'}.get(msg.get('chat_type'), '')
-        if t.get('prefix') and (not content.startswith(t['prefix'])):
+        if t.get('prefix') and (not _matches_prefix(content, t['prefix'])):
             return 'skip'
         if type_name == 'p2p' and not self_chat and not t.get('dm_enabled', False):
             return 'skip'
@@ -265,6 +283,12 @@ class AgentDispatcher:
         c = content.strip()
         if prefix and c.startswith(prefix):
             c = c[len(prefix):].lstrip()
+        else:
+            stripped = _strip_leading_mentions(c)
+            if prefix and not prefix.startswith('@') and stripped.startswith(prefix):
+                c = stripped[len(prefix):].lstrip()
+            elif stripped:
+                c = stripped
         for cmd in ('/clear', '/stop'):
             if c == cmd:
                 return cmd[1:], ''
