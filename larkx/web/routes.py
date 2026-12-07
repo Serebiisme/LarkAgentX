@@ -107,6 +107,16 @@ def build_router(mgr: Manager, auth_required: bool) -> APIRouter:
     async def stats(account_id: str):
         return mgr.stats(account_id)
 
+    @r.get('/accounts/{account_id}/outbound')
+    async def outbound_messages(
+        account_id: str,
+        source: Literal['all', 'agent', 'user'] = 'all',
+        days: int = Query(0, ge=0, le=3650),
+        before: Optional[str] = Query(None, pattern=r'^\d+_\d+$'),
+        limit: int = Query(50, ge=1, le=200),
+    ):
+        return mgr.outbound_messages(account_id, source=source, days=days, before=_parse_cursor(before), limit=limit)
+
     @r.get('/accounts/{account_id}/chats')
     async def chats(account_id: str):
         return mgr.chats(account_id)

@@ -221,6 +221,41 @@ class Storage:
         finally:
             s.close()
 
+    def outbound_page(self, source: str = 'all', days: int = 0, before: tuple = None, limit: int = 50, now=None):
+        """倒序翻页取全部发出消息(direction='out', 不按免打扰过滤), 用于安全审计与回查。
+        返回 (rows, has_more, agent_msg_ids, counts_dict)。"""
+        from datetime import timedelta
+        cutoff = None
+        if days and days > 0:
+            today = datetime.fromtimestamp(now).date() if now else datetime.now().date()
+            start = today - timedelta(days=days - 1)
+            cutoff = int(datetime.combine(start, datetime.min.time()).timestamp())
+        s = self.Session()
+        try:
+            base_q = _without_echo_twins(s.query(Message)).filter(Message.direction == 'out')
+            if cutoff is not None:
+                base_q = base_q.filter(Message.create_time >= cutoff)
+            is_agent = exists().where(AgentSent.msg_id == Message.msg_id)
+            total_all = base_q.count()
+            total_agent = base_q.filter(is_agent).count()
+            total_user = max(0, total_all - total_agent)
+            if source == 'agent':
+                page_q = base_q.filter(is_agent)
+            elif source == 'user':
+                page_q = base_q.filter(~is_agent)
+            else:
+                page_q = base_q
+            if before:
+                page_q = page_q.filter(or_(Message.create_time < before[0], and_(Message.create_time == before[0], Message.id < before[1])))
+            rows = page_q.order_by(desc(Message.create_time), desc(Message.id)).limit(limit + 1).all()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            msg_ids = [m.msg_id for m in rows if m.msg_id]
+            by_agent = {r.msg_id for r in s.query(AgentSent.msg_id).filter(AgentSent.msg_id.in_(msg_ids)).all()} if msg_ids else set()
+            return rows, has_more, by_agent, {'all': total_all, 'agent': total_agent, 'user': total_user}
+        finally:
+            s.close()
+
     def get_chat_name(self, chat_id: str) -> str:
         s = self.Session()
         try:

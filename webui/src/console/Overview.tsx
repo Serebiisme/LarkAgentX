@@ -1,18 +1,268 @@
-import { AlertCircle, ArrowRight, Play, RotateCw, Square, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { type Account, type Overview as OverviewData, type Task, api, enc } from '../api'
+import { AlertCircle, ArrowRight, ArrowUpRight, BellOff, Bot, ChevronDown, ChevronUp, Loader2, Play, RotateCw, Square, Trash2, User } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type Account, type OutboundMessage, type OutboundPage, type Overview as OverviewData, type Task, api, enc } from '../api'
 import { Link, navigate } from '../router'
 import { useConsole } from '../store'
-import { AccountAvatar, Avatar, Button, Card, Dialog, Empty, StateBadge, Tag, attempt, cn, fmtTime, isActive, toast, typeLabel, usePoll } from '../ui'
+import { AccountAvatar, Avatar, Button, Card, Dialog, Empty, Seg, StateBadge, Tag, attempt, cn, fmtTime, isActive, toast, typeLabel, usePoll } from '../ui'
 import { LoginPanel } from './Login'
 
-const BACKEND_LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', none: '未接入 Agent' }
+const BACKEND_LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', none: '未接入 Agent' }
+const OUTBOUND_PAGE_SIZE = 50
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+function fmtAuditTime(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts * 1000)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+
+type OutboundSource = 'all' | 'agent' | 'user'
+type OutboundRange = '7' | '30' | '0'
+
+function OutboundAuditDialog({
+  account: a,
+  open,
+  initialDays,
+  onClose,
+}: {
+  account: Account
+  open: boolean
+  initialDays: OutboundRange
+  onClose: () => void
+}) {
+  const [source, setSource] = useState<OutboundSource>('all')
+  const [days, setDays] = useState<OutboundRange>(initialDays)
+  const [messages, setMessages] = useState<OutboundMessage[]>([])
+  const [counts, setCounts] = useState<{ all: number; agent: number; user: number } | null>(null)
+  const [hasMore, setHasMore] = useState(false)
+  const [nextBefore, setNextBefore] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({})
+  const reqSeq = useRef(0)
+
+  const fetchPage = useCallback(
+    async (opts: { before?: string | null; append?: boolean } = {}) => {
+      const seq = ++reqSeq.current
+      const p = new URLSearchParams({
+        source,
+        days,
+        limit: String(OUTBOUND_PAGE_SIZE),
+      })
+      if (opts.before) p.set('before', opts.before)
+      if (opts.append) setLoadingMore(true)
+      else setLoading(true)
+      try {
+        const res = await api<OutboundPage>('GET', `/accounts/${enc(a.id)}/outbound?${p}`)
+        if (seq !== reqSeq.current) return
+        setCounts(res.counts)
+        setHasMore(res.has_more)
+        setNextBefore(res.next_before)
+        setMessages((cur) => (opts.append ? [...cur, ...res.messages] : res.messages))
+      } catch (e) {
+        if (seq !== reqSeq.current) return
+        toast((e as Error).message || '加载发出消息记录失败', true)
+      } finally {
+        if (seq === reqSeq.current) {
+          if (opts.append) setLoadingMore(false)
+          else setLoading(false)
+        }
+      }
+    },
+    [a.id, source, days],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    void fetchPage()
+  }, [open, fetchPage])
+
+  const base = `/a/${enc(a.id)}`
+  const rangeLabel = days === '7' ? '近 7 天' : days === '30' ? '近 30 天' : '全部历史'
+
+  return (
+    <Dialog open={open} onClose={onClose} title="全部发出消息记录" width="max-w-3xl">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-3">
+          <span>
+            {counts
+              ? `${rangeLabel}共发出 ${counts.all.toLocaleString()} 条（Agent 自动 ${counts.agent.toLocaleString()} · 本人 ${counts.user.toLocaleString()}），含已开启免打扰会话`
+              : '包含全部已发送及同步记录（含已开启免打扰会话）'}
+          </span>
+          <Button size="sm" variant="ghost" disabled={loading} onClick={() => void fetchPage()}>
+            <RotateCw className={cn(loading && 'spin')} />
+            刷新
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-1 pb-3">
+          <Seg<OutboundSource>
+            value={source}
+            onChange={(v) => setSource(v)}
+            options={[
+              { value: 'all', label: counts ? `全部 · ${counts.all}` : '全部' },
+              { value: 'agent', label: counts ? `仅 Agent · ${counts.agent}` : '仅 Agent' },
+              { value: 'user', label: counts ? `仅本人 · ${counts.user}` : '仅本人' },
+            ]}
+          />
+          <Seg<OutboundRange>
+            value={days}
+            onChange={(v) => setDays(v)}
+            options={[
+              { value: '7', label: '近 7 天' },
+              { value: '30', label: '近 30 天' },
+              { value: '0', label: '全部历史' },
+            ]}
+          />
+        </div>
+
+        <div className="page-scroll max-h-[58dvh] -mx-1 px-1">
+          {loading && !messages.length ? (
+            <div className="flex items-center justify-center gap-2 py-14 text-small text-fg-3">
+              <Loader2 className="size-4 spin" />
+              正在加载发出记录…
+            </div>
+          ) : !messages.length ? (
+            <Empty
+              title={
+                source === 'agent'
+                  ? `${rangeLabel}没有 Agent 自动发出的消息`
+                  : source === 'user'
+                    ? `${rangeLabel}没有本人发出的消息`
+                    : `${rangeLabel}没有发出消息记录`
+              }
+            >
+              切换时间范围或来源筛选可查看更多历史记录。
+            </Empty>
+          ) : (
+            <ul className="flex flex-col gap-2.5 pb-1">
+              {messages.map((m) => {
+                const text = m.content || typeLabel(m.type)
+                const isLong = text.length > 140 || text.split('\n').length > 3
+                const isExpanded = Boolean(expanded[m.id])
+                const showRawName = Boolean(m.chat_alias && m.chat_raw_name && m.chat_raw_name !== m.chat_alias)
+                const showChatId = m.chat !== m.chat_id
+                return (
+                  <li key={m.id} className="rounded-md border border-line-1 bg-surface-1/60 p-3">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      {m.agent ? (
+                        <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 text-micro font-medium text-accent">
+                          <Bot className="size-3" />
+                          Agent 自动
+                        </span>
+                      ) : (
+                        <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-fill-2 px-2 text-micro font-medium text-fg-2">
+                          <User className="size-3" />
+                          本人
+                        </span>
+                      )}
+
+                      <span className="min-w-0 truncate text-small font-medium text-fg-1" title={m.chat}>
+                        {m.chat}
+                      </span>
+
+                      {showRawName && (
+                        <span className="max-w-44 truncate text-micro text-fg-3" title={`原名：${m.chat_raw_name}`}>
+                          ({m.chat_raw_name})
+                        </span>
+                      )}
+
+                      {showChatId && (
+                        <span className="font-mono text-micro text-fg-3" title={`会话 ID：${m.chat_id}`}>
+                          ID: {m.chat_id}
+                        </span>
+                      )}
+
+                      {m.chat_muted && (
+                        <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 text-micro font-medium text-warning">
+                          <BellOff className="size-3" />
+                          已免打扰
+                        </span>
+                      )}
+
+                      <div className="ml-auto flex shrink-0 items-center gap-2">
+                        {!m.chat_muted && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose()
+                              navigate(`${base}/chats/${enc(m.chat_id)}`)
+                            }}
+                            className="inline-flex items-center gap-0.5 text-micro text-fg-3 hover:text-fg-1"
+                          >
+                            会话
+                            <ArrowUpRight className="size-3" />
+                          </button>
+                        )}
+                        <span className="tabular text-caption text-fg-3">{fmtAuditTime(m.time)}</span>
+                      </div>
+                    </div>
+
+                    <div
+                      className={cn(
+                        'mt-2 rounded-sm bg-surface-3 px-3 py-2 text-small break-words whitespace-pre-wrap text-fg-1 ring-1 ring-line-1',
+                        !isExpanded && isLong && 'line-clamp-3',
+                        !m.content && 'italic text-fg-3',
+                      )}
+                    >
+                      {text}
+                    </div>
+
+                    {isLong && (
+                      <div className="mt-1.5 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setExpanded((cur) => ({ ...cur, [m.id]: !cur[m.id] }))}
+                          className="inline-flex items-center gap-1 text-caption font-medium text-accent hover:underline"
+                        >
+                          {isExpanded ? (
+                            <>
+                              收起
+                              <ChevronUp className="size-3.5" />
+                            </>
+                          ) : (
+                            <>
+                              展开全文
+                              <ChevronDown className="size-3.5" />
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+
+          {hasMore && nextBefore && (
+            <div className="mt-3 flex justify-center pb-1">
+              <Button size="sm" disabled={loadingMore} onClick={() => void fetchPage({ before: nextBefore, append: true })}>
+                {loadingMore ? (
+                  <>
+                    <Loader2 className="size-3.5 spin" />
+                    加载中…
+                  </>
+                ) : (
+                  '加载更早记录'
+                )}
+              </Button>
+            </div>
+          )}
+          {!hasMore && messages.length > 0 && (
+            <p className="mt-2 pb-1 text-center text-micro text-fg-4">已显示全部 {messages.length} 条记录</p>
+          )}
+        </div>
+      </div>
+    </Dialog>
+  )
+}
 
 /**
  * 近 7 天收发： 分组柱形。规范来自 dataviz: 柱宽封顶 24px、顶部 4px 圆角、相邻柱留 2px 缝、
  * 发丝网格、两个系列必有图例、每天一个悬停提示，另有一张给读屏器的表。两色已跑过校验脚本。
  */
-function WeekChart({ days }: { days: OverviewData['days'] }) {
+function WeekChart({ days, onOpenOutbound }: { days: OverviewData['days']; onOpenOutbound: () => void }) {
   const [hover, setHover] = useState<number | null>(null)
   const peak = Math.max(1, ...days.flatMap((d) => [d.in, d.out]))
   const step = peak <= 4 ? 1 : peak <= 20 ? 5 : peak <= 100 ? 25 : 10 ** Math.floor(Math.log10(peak))
@@ -23,10 +273,19 @@ function WeekChart({ days }: { days: OverviewData['days'] }) {
   const total = days.reduce((n, d) => ({ in: n.in + d.in, out: n.out + d.out }), { in: 0, out: 0 })
   return (
     <Card>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 pt-4">
         <h2 className="flex-1 text-body font-medium">近 7 天消息</h2>
         <span className="flex items-center gap-1.5 text-caption text-fg-2"><i className="size-2 rounded-[2px] bg-chart-in" />收到 <b className="tabular font-medium text-fg-1">{total.in}</b></span>
-        <span className="flex items-center gap-1.5 text-caption text-fg-2"><i className="size-2 rounded-[2px] bg-chart-out" />发出 <b className="tabular font-medium text-fg-1">{total.out}</b></span>
+        <button
+          type="button"
+          onClick={onOpenOutbound}
+          title="点击查看近 7 天全部发出消息记录（含免打扰会话）"
+          className="press -mr-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 text-caption text-fg-2 transition-colors hover:bg-fill-2 hover:text-fg-1"
+        >
+          <i className="size-2 rounded-[2px] bg-chart-out" />
+          发出 <b className="tabular font-medium text-fg-1">{total.out}</b>
+          <ArrowRight className="size-3 text-fg-3" />
+        </button>
       </div>
       <div className="relative mt-3 px-5 pb-3" aria-hidden="true">
         <div className="relative ml-7" style={{ height: H }}>
@@ -104,9 +363,16 @@ export function Overview({ account: a }: { account: Account }) {
   const { refresh } = useConsole()
   const [data, setData] = useState<OverviewData | null>(null)
   const [login, setLogin] = useState(false)
+  const [outboundOpen, setOutboundOpen] = useState(false)
+  const [outboundInitialDays, setOutboundInitialDays] = useState<OutboundRange>('7')
   const load = () => api<OverviewData>('GET', `/accounts/${enc(a.id)}/overview`).then(setData).catch(() => {})
   useEffect(() => void load(), [a.id])
   usePoll(() => void load(), 5000)
+
+  const openOutbound = (range: OutboundRange) => {
+    setOutboundInitialDays(range)
+    setOutboundOpen(true)
+  }
 
   const act = (what: 'start' | 'stop' | 'restart') => attempt(async () => {
     await api('POST', `/accounts/${enc(a.id)}/${what}`)
@@ -116,7 +382,7 @@ export function Overview({ account: a }: { account: Account }) {
   const base = `/a/${enc(a.id)}`
   const stats = data && [
     { n: data.counts.in, label: '收到消息' },
-    { n: data.counts.out, label: '发出消息' },
+    { n: data.counts.out, label: '发出消息', onClick: () => openOutbound('0') },
     { n: data.chats, label: '会话' },
     { n: data.sessions.length, label: 'Agent 会话' },
   ]
@@ -159,17 +425,34 @@ export function Overview({ account: a }: { account: Account }) {
         )}
 
         {stats ? (
-          <Card className="grid grid-cols-2 divide-line-1 md:grid-cols-4 md:divide-x">
-            {stats.map((s) => (
-              <div key={s.label} className="px-5 py-4">
-                <div className="tabular text-heading font-medium">{s.n.toLocaleString()}</div>
-                <div className="text-caption text-fg-3">{s.label}</div>
-              </div>
-            ))}
+          <Card className="grid grid-cols-2 divide-line-1 overflow-hidden md:grid-cols-4 md:divide-x">
+            {stats.map((s) =>
+              s.onClick ? (
+                <button
+                  key={s.label}
+                  type="button"
+                  onClick={s.onClick}
+                  title="点击查看全部发出消息记录（含免打扰会话）"
+                  className="group cursor-pointer px-5 py-4 text-left transition-colors hover:bg-fill-1"
+                >
+                  <div className="tabular text-heading font-medium">{s.n.toLocaleString()}</div>
+                  <div className="flex items-center gap-1 text-caption text-fg-3 group-hover:text-fg-1">
+                    <span>{s.label}</span>
+                    <span className="text-micro text-accent">查看明细</span>
+                    <ArrowRight className="size-3 text-accent" />
+                  </div>
+                </button>
+              ) : (
+                <div key={s.label} className="px-5 py-4">
+                  <div className="tabular text-heading font-medium">{s.n.toLocaleString()}</div>
+                  <div className="text-caption text-fg-3">{s.label}</div>
+                </div>
+              ),
+            )}
           </Card>
         ) : <Card className="h-[92px] animate-pulse" />}
 
-        {data ? <WeekChart days={data.days} /> : <Card className="h-[230px] animate-pulse" />}
+        {data ? <WeekChart days={data.days} onOpenOutbound={() => openOutbound('7')} /> : <Card className="h-[230px] animate-pulse" />}
 
         <Tasks account={a} />
 
@@ -199,6 +482,15 @@ export function Overview({ account: a }: { account: Account }) {
           )}
         </Card>
       </div>
+      {outboundOpen && (
+        <OutboundAuditDialog
+          key={`${a.id}-${outboundInitialDays}`}
+          account={a}
+          open={outboundOpen}
+          initialDays={outboundInitialDays}
+          onClose={() => setOutboundOpen(false)}
+        />
+      )}
       <Dialog open={login} onClose={() => setLogin(false)} title="扫码登录">
         {login && (
           <LoginPanel

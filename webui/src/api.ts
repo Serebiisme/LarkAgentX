@@ -83,6 +83,29 @@ export interface Message {
   agent: boolean
 }
 
+export interface OutboundMessage {
+  id: number
+  msg_id: string
+  time: number
+  chat_id: string
+  chat: string
+  chat_alias: string
+  chat_raw_name: string
+  chat_type: number
+  chat_muted: boolean
+  type: string
+  content: string
+  anchor: string
+  agent: boolean
+}
+
+export interface OutboundPage {
+  messages: OutboundMessage[]
+  has_more: boolean
+  next_before: string | null
+  counts: { all: number; agent: number; user: number }
+}
+
 export interface Triggers {
   prefix: string
   chat_types: string[]

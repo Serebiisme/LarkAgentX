@@ -725,6 +725,50 @@ class Manager:
             } for m in rows],
         }
 
+    def outbound_messages(self, account_id: str, source: str = 'all', days: int = 0, before: tuple = None, limit: int = 50) -> dict:
+        """全部发出消息记录（用于安全审计与回查，不按免打扰过滤）。"""
+        account_id = self.require(account_id)
+        if source not in ('all', 'agent', 'user'):
+            source = 'all'
+        days = max(0, min(int(days or 0), 3650))
+        limit = max(1, min(int(limit or 50), 200))
+        st = self.storage(account_id)
+        rows, has_more, by_agent, counts = st.outbound_page(source=source, days=days, before=before, limit=limit)
+        cfg = accounts.get_settings(account_id)
+        meta = accounts.read_meta(account_id)
+        muted = {str(c) for c in (cfg.get('muted_chats') or []) if str(c).strip()}
+        aliases = {str(k): str(v).strip() for k, v in (meta.get('chat_aliases') or {}).items() if str(v).strip()}
+        saved_muted_names = meta.get('muted_chat_names') or {}
+        chat_map = {str(c.chat_id): (c.name or '', c.chat_type or 0) for c in st.list_chats(limit=5000)}
+        items = []
+        for m in rows:
+            cid = str(m.chat_id)
+            chat_name_from_db, chat_type_from_db = chat_map.get(cid, ('', 0))
+            raw_name = chat_name_from_db or m.chat_name or saved_muted_names.get(cid) or ''
+            alias = aliases.get(cid, '')
+            items.append({
+                'id': m.id,
+                'msg_id': m.msg_id,
+                'time': m.create_time,
+                'chat_id': cid,
+                'chat': alias or raw_name or cid,
+                'chat_alias': alias,
+                'chat_raw_name': raw_name,
+                'chat_type': chat_type_from_db or m.chat_type or 0,
+                'chat_muted': cid in muted,
+                'type': m.msg_type_name,
+                'content': m.content or '',
+                'anchor': m.anchor or '',
+                'agent': m.msg_id in by_agent,
+            })
+        next_before = f'{rows[-1].create_time}_{rows[-1].id}' if has_more and rows else None
+        return {
+            'messages': items,
+            'has_more': has_more,
+            'next_before': next_before,
+            'counts': counts,
+        }
+
     def stats(self, account_id: str) -> dict:
         account_id = self.require(account_id)
         days = self.storage(account_id).daily_counts(7)
