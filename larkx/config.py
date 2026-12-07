@@ -41,7 +41,7 @@ DEFAULTS = {
         "exclude_senders": [],
         "keywords": [],
         "group_at_only": False,
-        "dm_enabled": True,
+        "dm_enabled": False,
         "self_chat_enabled": False,
     },
 }

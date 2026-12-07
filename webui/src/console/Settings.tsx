@@ -1,4 +1,4 @@
-import { ArrowRight, Bell, ChevronRight, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Bell, ChevronRight, ShieldCheck, Trash2, X } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
 import { type Account, type Person, type Runtime, type Settings, type Triggers, api, enc } from '../api'
 import { Link, navigate } from '../router'
@@ -144,7 +144,7 @@ export function SettingsPage({ account: a }: { account: Account }) {
       setSaved(v)
       setS(v)
       const t = v.triggers
-      setMore(Boolean(t.allow_all_chats) || [t.chat_types, t.include_chats, t.exclude_chats, t.include_senders, t.exclude_senders].some((x) => x.length > 0))
+      setMore([t.chat_types, t.include_chats, t.exclude_chats, t.include_senders, t.exclude_senders].some((x) => x.length > 0))
     })
     api<Runtime[]>('GET', '/runtimes').then(setRuntimes).catch(() => {})
   }, [a.id])
@@ -189,6 +189,9 @@ export function SettingsPage({ account: a }: { account: Account }) {
     const has = s.triggers.chat_types.includes(v)
     trig('chat_types', has ? s.triggers.chat_types.filter((x) => x !== v) : [...s.triggers.chat_types, v])
   }
+  const allowAllChats = Boolean(s.triggers.allow_all_chats)
+  const excludeSet = new Set(s.triggers.exclude_chats)
+  const enabledWhitelistCount = s.triggers.include_chats.filter((id) => !excludeSet.has(id)).length
 
   return (
     <div className="page-scroll h-full" onScroll={onScroll}>
@@ -272,22 +275,74 @@ export function SettingsPage({ account: a }: { account: Account }) {
                 <p className="mt-1.5 text-caption text-fg-3">决定哪些消息共用同一个 Agent 上下文。</p>
               </div>
               <p className="rounded-sm bg-warning-soft px-3 py-2 text-caption text-warning">
-                Claude Code 和 Codex 都以免确认模式运行，可在本机执行任意命令，请只对信任的会话开启。
+                Claude Code、Codex 和 Antigravity 都以免确认模式运行，可在本机执行任意命令，请只对信任的会话开启。
               </p>
             </Card>
           </Section>
 
-          <Section id="reply" title="回复方式" note="设置需要处理的消息范围，以及回复的发送位置。">
-            <Card className="px-5 py-2">
+          <Section id="reply" title="回复方式" note="先控制 Agent 的触发范围，再设置生效会话的回复方式。">
+            <Card className="px-5 py-3">
+              {s.agent_backend === 'none' ? (
+                <div className="mb-2 flex items-start gap-2.5 rounded-md bg-fill-2 px-3.5 py-2.5 text-small text-fg-2">
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-fg-3" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-fg-1">当前未接入 Agent（仅接收消息）</div>
+                    <p className="mt-0.5 text-caption text-fg-3">上方已选择「不接入 Agent」，以下自动回复与触发规则暂不生效。</p>
+                  </div>
+                </div>
+              ) : allowAllChats ? (
+                <div className="mb-2 flex items-start gap-2.5 rounded-md bg-danger-soft px-3.5 py-2.5 text-small text-danger ring-1 ring-danger/25 ring-inset">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium">高风险警告：已默认对所有未排除会话开启 Agent</div>
+                    <p className="mt-0.5 text-caption text-danger/90">
+                      除排除名单（当前 {s.triggers.exclude_chats.length} 个）和免打扰会话外，满足下方条件的会话均会自动调用 Agent 回复。建议关闭下方总开关，改为按会话手动开启。
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="mb-2 flex items-start gap-2.5 rounded-md bg-fill-2 px-3.5 py-2.5 text-small text-fg-2">
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-fg-1">
+                      当前模式：仅白名单会话触发（已开启 {enabledWhitelistCount} 个会话）
+                    </div>
+                    <p className="mt-0.5 text-caption text-fg-3">
+                      以下回复与触发规则仅对在「聊天记录」顶部手动开启「Agent」开关（或加入白名单）的会话生效，其余会话仅接收消息、不会自动回复。
+                    </p>
+                    {s.triggers.self_chat_enabled && (
+                      <p className="mt-1 text-caption font-medium text-warning">
+                        注意：已开启「处理『和自己的会话』」，发给自己的消息会绕过会话白名单直接触发 Agent。
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="divide-y divide-line-1">
-                <SwitchRow title="处理私聊消息" checked={s.triggers.dm_enabled} onChange={(v) => trig('dm_enabled', v)} />
+                <SwitchRow
+                  title="默认对所有未排除会话开启 Agent（高风险）"
+                  hint="默认关闭（推荐）：仅处理已手动开启顶部「Agent」开关或在白名单内的会话；开启后所有未排除会话均可能触发 Agent。"
+                  checked={allowAllChats}
+                  onChange={(v) => trig('allow_all_chats', v)}
+                />
+                <SwitchRow
+                  title="处理私聊消息"
+                  hint="默认关闭。仅对已开启 Agent 的私聊会话生效。"
+                  checked={s.triggers.dm_enabled}
+                  onChange={(v) => trig('dm_enabled', v)}
+                />
                 <SwitchRow
                   title="处理「和自己的会话」"
-                  hint="开启后，发给自己的消息也会交给 Agent 处理，可以在手机上发送指令。"
+                  hint="默认关闭。开启后，发给自己的消息会直接交给 Agent 处理（不受会话白名单限制），可在手机上发送指令。"
                   checked={s.triggers.self_chat_enabled}
                   onChange={(v) => trig('self_chat_enabled', v)}
                 />
-                <SwitchRow title="群聊中只处理 @我 的消息" checked={s.triggers.group_at_only} onChange={(v) => trig('group_at_only', v)} />
+                <SwitchRow
+                  title="群聊中只处理 @我 的消息"
+                  hint="仅对已开启 Agent 的群聊与话题群生效。"
+                  checked={s.triggers.group_at_only}
+                  onChange={(v) => trig('group_at_only', v)}
+                />
                 <SwitchRow title="处理后标记已读" hint="同步清除手机端的未读角标。" checked={s.mark_read} onChange={(v) => set('mark_read', v)} />
                 <SwitchRow
                   title="收到消息先点个 👌"
@@ -367,14 +422,6 @@ export function SettingsPage({ account: a }: { account: Account }) {
               </button>
               {more && (
                 <div className="flex flex-col gap-4">
-                  <div className="rounded-sm border border-line-1 px-3">
-                    <SwitchRow
-                      title="默认对所有未排除会话开启 Agent（高风险）"
-                      hint="默认关闭（推荐）：仅处理「只处理这些会话 ID」白名单或手动打开顶部「Agent」开关的会话。"
-                      checked={Boolean(s.triggers.allow_all_chats)}
-                      onChange={(v) => trig('allow_all_chats', v)}
-                    />
-                  </div>
                   <div>
                     <div className="mb-1.5 text-small font-medium">只处理这些类型</div>
                     <div className="flex flex-wrap gap-1.5">

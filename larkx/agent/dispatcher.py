@@ -121,7 +121,7 @@ class AgentDispatcher:
         type_name = {1: 'p2p', 2: 'group', 3: 'topic_group'}.get(msg.get('chat_type'), '')
         if t.get('prefix') and (not content.startswith(t['prefix'])):
             return 'skip'
-        if type_name == 'p2p' and not self_chat and t.get('dm_enabled', True) is False:
+        if type_name == 'p2p' and not self_chat and not t.get('dm_enabled', False):
             return 'skip'
         chat_types = t.get('chat_types') or []
         if chat_types and type_name not in chat_types and not self_chat:

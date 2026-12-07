@@ -35,8 +35,8 @@ class TriggersIn(BaseModel):
     exclude_senders: List[str] = IdList
     keywords: List[str] = IdList
     group_at_only: bool = False
-    dm_enabled: bool = True              # 别人私聊我时是否处理
-    self_chat_enabled: bool = False      # 「和自己的会话」里亲手发的是否处理
+    dm_enabled: bool = False             # 别人私聊我时是否处理（默认关闭）
+    self_chat_enabled: bool = False      # 「和自己的会话」里亲手发的是否处理（默认关闭）
 
 
 class SettingsIn(BaseModel):
