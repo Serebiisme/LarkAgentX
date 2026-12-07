@@ -1,8 +1,8 @@
-import { ArrowDownToLine, BellOff, Eraser, Loader2, Mail, MailOpen, MessagesSquare, Search, Send } from 'lucide-react'
+import { ArrowDownToLine, BellOff, Eraser, Loader2, Mail, MailOpen, MessagesSquare, Pencil, Search, Send } from 'lucide-react'
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type Account, type Chat, type Message, type Topic, api, enc } from '../api'
 import { Link, navigate } from '../router'
-import { Avatar, Button, ContextMenuContent, ContextMenuItem, ContextMenuRoot, ContextMenuSeparator, ContextMenuTrigger, Empty, Switch, Tag, Tip, attempt, cn, fmtDay, fmtTime, toast, typeLabel, usePoll } from '../ui'
+import { Avatar, Button, ContextMenuContent, ContextMenuItem, ContextMenuRoot, ContextMenuSeparator, ContextMenuTrigger, Dialog, Empty, Field, Input, Switch, Tag, Tip, attempt, cn, fmtDay, fmtTime, toast, typeLabel, usePoll } from '../ui'
 
 const CHAT_TYPE: Record<number, string> = { 1: '私聊', 2: '群聊', 3: '话题群' }
 const WIDE = '(min-width: 821px)'
@@ -11,6 +11,9 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
   const [chats, setChats] = useState<Chat[] | null>(null)
   const [query, setQuery] = useState('')
   const [onlyUnread, setOnlyUnread] = useState(false)
+  const [editingChat, setEditingChat] = useState<Chat | null>(null)
+  const [aliasDraft, setAliasDraft] = useState('')
+  const [savingAlias, setSavingAlias] = useState(false)
   const load = () => api<Chat[]>('GET', `/accounts/${enc(a.id)}/chats`).then(setChats).catch(() => {})
   useEffect(() => void load(), [a.id])
   usePoll(() => void load(), 6000)
@@ -30,7 +33,11 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
     const q = query.trim().toLowerCase()
     let list = chats
     if (onlyUnread && list) list = list.filter((c) => c.unread)
-    return q ? list?.filter((c) => (c.name || c.chat_id).toLowerCase().includes(q)) : list
+    return q
+      ? list?.filter((c) =>
+          [c.name, c.alias, c.raw_name, c.chat_id].some((v) => (v || '').toLowerCase().includes(q)),
+        )
+      : list
   }, [chats, query, onlyUnread])
   const current = chats?.find((c) => c.chat_id === chatId)
 
@@ -54,6 +61,34 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
     setChats((cur) => cur?.map((x) => (x.chat_id === c.chat_id ? { ...x, unread } : x)) ?? null)
     if (!silent) {
       toast(unread ? `已标记「${c.name || c.chat_id}」为未读` : `已标为已读`)
+    }
+  })
+
+  const openAliasDialog = (c: Chat) => {
+    setEditingChat(c)
+    setAliasDraft(c.alias || '')
+  }
+
+  const saveAlias = (nextAlias: string) => attempt(async () => {
+    if (!editingChat || savingAlias) return
+    setSavingAlias(true)
+    try {
+      const r = await api<{ chat_id: string; alias: string; raw_name: string; name: string }>(
+        'PUT',
+        `/accounts/${enc(a.id)}/chats/${enc(editingChat.chat_id)}/alias`,
+        { alias: nextAlias.trim() },
+      )
+      setChats((cur) =>
+        cur?.map((x) =>
+          x.chat_id === editingChat.chat_id
+            ? { ...x, alias: r.alias, raw_name: r.raw_name || x.raw_name, name: r.alias || r.raw_name || x.raw_name || '' }
+            : x,
+        ) ?? null,
+      )
+      setEditingChat(null)
+      toast(r.alias ? `已将别名设为「${r.alias}」` : '已恢复原始会话名称')
+    } finally {
+      setSavingAlias(false)
     }
   })
 
@@ -139,6 +174,10 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
                       {c.unread ? <MailOpen /> : <Mail />}
                       {c.unread ? '标为已读' : '标记未读消息'}
                     </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => openAliasDialog(c)}>
+                      <Pencil />
+                      修改会话别名
+                    </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenuRoot>
               </li>
@@ -154,6 +193,48 @@ export function Chats({ account: a, chatId }: { account: Account; chatId: string
       ) : (
         <div className="grid place-items-center"><Empty icon={<MessagesSquare />} title="选择一个会话">在左边选一个会话查看聊天记录。</Empty></div>
       )}
+      <Dialog open={!!editingChat} onClose={() => setEditingChat(null)} title="修改会话别名">
+        {editingChat && (
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void saveAlias(aliasDraft)
+            }}
+          >
+            <Field
+              label="自定义别名"
+              hint={`原始名称：${editingChat.raw_name || '无'} · 会话 ID：${editingChat.chat_id}。留空保存可恢复原名。`}
+            >
+              <Input
+                autoFocus
+                maxLength={60}
+                value={aliasDraft}
+                onChange={(e) => setAliasDraft(e.target.value)}
+                placeholder="例如：产品需求群 / 张三"
+              />
+            </Field>
+            <div className="flex items-center justify-end gap-2">
+              {editingChat.alias && (
+                <Button
+                  variant="ghost"
+                  disabled={savingAlias}
+                  onClick={() => void saveAlias('')}
+                  className="mr-auto"
+                >
+                  恢复原名
+                </Button>
+              )}
+              <Button variant="secondary" disabled={savingAlias} onClick={() => setEditingChat(null)}>
+                取消
+              </Button>
+              <Button variant="primary" type="submit" disabled={savingAlias}>
+                保存
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   )
 }
@@ -271,6 +352,7 @@ function Thread({ account: a, chatId, chat, onChanged }: { account: Account; cha
   const toggleAgent = (enabled: boolean) => attempt(async () => {
     await api('PUT', `${base}/agent`, { enabled })
     onChanged()
+    toast(enabled ? '已开启该会话的 Agent 自动回复' : '已关闭该会话的 Agent（仅接收消息）')
   })
 
   const chips: { v: string | null; label: string }[] = topics.length
@@ -287,7 +369,7 @@ function Thread({ account: a, chatId, chat, onChanged }: { account: Account; cha
         <div className="ml-auto flex items-center gap-1">
           <label className="mr-2 flex cursor-pointer items-center gap-2 text-small text-fg-2">
             Agent
-            <Switch checked={chat?.agent_enabled ?? true} onChange={toggleAgent} label="这个会话启用 agent" />
+            <Switch checked={Boolean(chat?.agent_enabled)} disabled={!chat} onChange={toggleAgent} label="这个会话启用 agent" />
           </label>
           <Tip label="开启新的 Agent 上下文（等同于发送 /clear）">
             <Button size="icon" variant="ghost" aria-label="开启新会话" onClick={reset}><Eraser /></Button>

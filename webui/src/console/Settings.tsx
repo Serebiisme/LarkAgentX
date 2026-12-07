@@ -144,7 +144,7 @@ export function SettingsPage({ account: a }: { account: Account }) {
       setSaved(v)
       setS(v)
       const t = v.triggers
-      setMore([t.chat_types, t.include_chats, t.exclude_chats, t.include_senders, t.exclude_senders].some((x) => x.length > 0))
+      setMore(Boolean(t.allow_all_chats) || [t.chat_types, t.include_chats, t.exclude_chats, t.include_senders, t.exclude_senders].some((x) => x.length > 0))
     })
     api<Runtime[]>('GET', '/runtimes').then(setRuntimes).catch(() => {})
   }, [a.id])
@@ -352,7 +352,7 @@ export function SettingsPage({ account: a }: { account: Account }) {
             </Card>
           </Section>
 
-          <Section id="triggers" title="触发规则" note="留空则处理所有消息，多个条件需同时满足。你发给他人的消息不会触发。">
+          <Section id="triggers" title="触发规则" note="默认所有会话均关闭 Agent（仅接收消息），仅在聊天记录右上角手动开启「Agent」开关或加入白名单的会话才会触发。">
             <Card className="flex flex-col gap-4 p-5">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="前缀"><Input value={s.triggers.prefix} maxLength={64} onChange={(e) => trig('prefix', e.target.value)} placeholder="例如 /run" /></Field>
@@ -367,6 +367,14 @@ export function SettingsPage({ account: a }: { account: Account }) {
               </button>
               {more && (
                 <div className="flex flex-col gap-4">
+                  <div className="rounded-sm border border-line-1 px-3">
+                    <SwitchRow
+                      title="默认对所有未排除会话开启 Agent（高风险）"
+                      hint="默认关闭（推荐）：仅处理「只处理这些会话 ID」白名单或手动打开顶部「Agent」开关的会话。"
+                      checked={Boolean(s.triggers.allow_all_chats)}
+                      onChange={(v) => trig('allow_all_chats', v)}
+                    />
+                  </div>
                   <div>
                     <div className="mb-1.5 text-small font-medium">只处理这些类型</div>
                     <div className="flex flex-wrap gap-1.5">

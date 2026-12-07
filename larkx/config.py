@@ -34,6 +34,7 @@ DEFAULTS = {
     "triggers": {
         "prefix": "",
         "chat_types": [],
+        "allow_all_chats": False,
         "include_chats": [],
         "exclude_chats": [],
         "include_senders": [],
@@ -52,6 +53,7 @@ SETTING_KEYS = ("agent_backend", "agent_model", "workdir", "agent_timeout", "sys
 TRIGGER_ENV = {
     "prefix": "LARKX_TRIGGER_PREFIX",
     "chat_types": "LARKX_TRIGGER_CHAT_TYPES",
+    "allow_all_chats": "LARKX_TRIGGER_ALLOW_ALL_CHATS",
     "include_chats": "LARKX_TRIGGER_INCLUDE_CHATS",
     "exclude_chats": "LARKX_TRIGGER_EXCLUDE_CHATS",
     "include_senders": "LARKX_TRIGGER_INCLUDE_SENDERS",
@@ -105,7 +107,7 @@ def load_config(overrides: dict = None) -> dict:
         v = os.environ.get(env_name)
         if v is None:
             continue
-        if key in ("group_at_only", "dm_enabled", "self_chat_enabled"):
+        if key in ("allow_all_chats", "group_at_only", "dm_enabled", "self_chat_enabled"):
             triggers[key] = _as_bool(v)
         elif isinstance(DEFAULTS["triggers"][key], list):
             triggers[key] = _as_list(v)

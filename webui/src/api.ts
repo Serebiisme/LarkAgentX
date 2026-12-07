@@ -49,6 +49,8 @@ export interface Overview {
 export interface Chat {
   chat_id: string
   name: string
+  raw_name?: string
+  alias?: string
   chat_type: number
   count: number
   last_time: number
@@ -84,6 +86,7 @@ export interface Message {
 export interface Triggers {
   prefix: string
   chat_types: string[]
+  allow_all_chats?: boolean
   include_chats: string[]
   exclude_chats: string[]
   include_senders: string[]

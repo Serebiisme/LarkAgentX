@@ -28,6 +28,7 @@ class CookieLogin(BaseModel):
 class TriggersIn(BaseModel):
     prefix: str = Field('', max_length=64)
     chat_types: List[Literal['p2p', 'group', 'topic_group']] = IdList
+    allow_all_chats: bool = False
     include_chats: List[str] = IdList
     exclude_chats: List[str] = IdList
     include_senders: List[str] = IdList
@@ -79,6 +80,10 @@ class ChatMuteIn(BaseModel):
 
 class ChatUnreadIn(BaseModel):
     unread: bool
+
+
+class ChatAliasIn(BaseModel):
+    alias: str = Field('', max_length=60)
 
 
 class ResetIn(BaseModel):

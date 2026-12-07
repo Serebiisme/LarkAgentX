@@ -127,10 +127,11 @@ class AgentDispatcher:
         if chat_types and type_name not in chat_types and not self_chat:
             return 'skip'
         include = [str(x) for x in t.get('include_chats') or []]
-        if include and chat_id not in include and not self_chat:
-            return 'skip'
         exclude = [str(x) for x in t.get('exclude_chats') or []]
         if exclude and chat_id in exclude:
+            return 'skip'
+        # 默认安全策略：所有会话默认不开启 Agent（仅接收消息），仅当显式开启 allow_all_chats 或在 include_chats 白名单内才触发
+        if not self_chat and not t.get('allow_all_chats', False) and chat_id not in include:
             return 'skip'
         blocked = [str(x) for x in t.get('exclude_senders') or []]
         if blocked and sender_id in blocked:

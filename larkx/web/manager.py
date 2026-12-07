@@ -230,8 +230,9 @@ class Manager:
         st = self.storage(account_id)
         chat_names = {str(c.chat_id): c.name for c in st.list_chats(limit=1000) if c.name}
         saved_names = meta.get('muted_chat_names') or {}
+        aliases = {str(k): str(v).strip() for k, v in (meta.get('chat_aliases') or {}).items() if str(v).strip()}
         muted_items = [
-            {'chat_id': cid, 'name': chat_names.get(cid) or saved_names.get(cid) or cid}
+            {'chat_id': cid, 'name': aliases.get(cid) or chat_names.get(cid) or saved_names.get(cid) or cid}
             for cid in muted_ids
         ]
         return {
@@ -275,20 +276,22 @@ class Manager:
         return False
 
     def set_chat_agent(self, account_id: str, chat_id: str, enabled: bool) -> dict:
-        """按会话开关 agent。复用触发规则的名单,这样设置页和这里看到的永远是同一份。"""
+        """按会话开关 agent。默认全部关闭（仅白名单 include_chats 开启），打开单会话只加该会话进白名单。"""
         account_id = self.require(account_id)
         chat_id = str(chat_id)
         meta = accounts.read_meta(account_id)
         settings = dict(meta.get('settings') or {})
         triggers = {**accounts.get_settings(account_id)['triggers'], **(settings.get('triggers') or {})}
-        exclude = [c for c in triggers.get('exclude_chats') or [] if str(c) != chat_id]
-        include = list(triggers.get('include_chats') or [])
+        allow_all = bool(triggers.get('allow_all_chats', False))
+        exclude = [str(c) for c in (triggers.get('exclude_chats') or []) if str(c) != chat_id]
+        include = [str(c) for c in (triggers.get('include_chats') or []) if str(c) != chat_id]
         if enabled:
-            if include and chat_id not in [str(c) for c in include]:
-                include.append(chat_id)         # 开了白名单时,打开开关要加进白名单才真的生效
+            if not allow_all:
+                include.append(chat_id)
         else:
-            exclude.append(chat_id)
-        settings['triggers'] = {**triggers, 'exclude_chats': exclude, 'include_chats': include}
+            if allow_all:
+                exclude.append(chat_id)
+        settings['triggers'] = {**triggers, 'allow_all_chats': allow_all, 'exclude_chats': exclude, 'include_chats': include}
         accounts.update_meta(account_id, settings=settings)
         self._apply_running(account_id)
         return {'agent_enabled': enabled}
@@ -333,6 +336,25 @@ class Manager:
             unread_list.append(chat_id)
         accounts.update_meta(account_id, unread_chats=unread_list)
         return {'unread': unread}
+
+    def set_chat_alias(self, account_id: str, chat_id: str, alias: str) -> dict:
+        """设置或清空会话本地自定义别名（留空则恢复原始会话名）。"""
+        account_id = self.require(account_id)
+        chat_id = str(chat_id)
+        clean = (alias or '').strip()
+        meta = accounts.read_meta(account_id)
+        aliases = {str(k): str(v).strip() for k, v in (meta.get('chat_aliases') or {}).items() if str(v).strip()}
+        if clean:
+            aliases[chat_id] = clean
+        else:
+            aliases.pop(chat_id, None)
+        accounts.update_meta(account_id, chat_aliases=aliases)
+        raw_name = ''
+        for c in self.storage(account_id).list_chats(limit=1000):
+            if str(c.chat_id) == chat_id and c.name:
+                raw_name = c.name
+                break
+        return {'chat_id': chat_id, 'alias': clean, 'raw_name': raw_name, 'name': clean or raw_name or chat_id}
 
     def _session_key(self, cfg: dict, chat_id: str, anchor: str) -> str:
         scope = cfg['context_scope']
@@ -609,9 +631,10 @@ class Manager:
     def tasks(self, account_id: str) -> list:
         account_id = self.require(account_id)
         st = self.storage(account_id)
-        names = {c.chat_id: c.name for c in st.list_chats(limit=1000)}
+        aliases = {str(k): str(v).strip() for k, v in (accounts.read_meta(account_id).get('chat_aliases') or {}).items() if str(v).strip()}
+        names = {str(c.chat_id): c.name for c in st.list_chats(limit=1000)}
         return [{'id': t.id, 'kind': t.kind, 'when': tasks.describe(t), 'next_run': t.run_at, 'chat_id': t.chat_id,
-                 'chat': names.get(t.chat_id) or t.chat_id, 'anchor': t.anchor, 'content': t.content, 'created_by': t.created_by}
+                 'chat': aliases.get(str(t.chat_id)) or names.get(str(t.chat_id)) or t.chat_id, 'anchor': t.anchor, 'content': t.content, 'created_by': t.created_by}
                 for t in st.task_list()]
 
     def remove_task(self, account_id: str, task_id: int) -> dict:
@@ -628,7 +651,8 @@ class Manager:
         days = st.daily_counts(7)
         muted = {str(c) for c in (accounts.get_settings(account_id).get('muted_chats') or [])}
         all_chats = st.list_chats(limit=1000)
-        names = {c.chat_id: c.name for c in all_chats}
+        aliases = {str(k): str(v).strip() for k, v in (accounts.read_meta(account_id).get('chat_aliases') or {}).items() if str(v).strip()}
+        names = {str(c.chat_id): c.name for c in all_chats}
         visible_chats = [c for c in all_chats if str(c.chat_id) not in muted]
         recent_rows = [m for m in st.recent_messages(limit=40) if str(m.chat_id) not in muted][:12]
         return {
@@ -640,7 +664,8 @@ class Manager:
                 'last_active': s.last_active.strftime('%m-%d %H:%M') if s.last_active else '',
             } for s in st.list_sessions(limit=20) if str(s.chat_id) not in muted],
             'recent': [{
-                'id': m.id, 'time': m.create_time, 'direction': m.direction, 'chat_id': m.chat_id, 'chat': m.chat_name or names.get(m.chat_id) or m.chat_id,
+                'id': m.id, 'time': m.create_time, 'direction': m.direction, 'chat_id': m.chat_id,
+                'chat': aliases.get(str(m.chat_id)) or m.chat_name or names.get(str(m.chat_id)) or m.chat_id,
                 'sender': m.sender_name or m.sender_id, 'sender_id': m.sender_id, 'type': m.msg_type_name,
                 'content': (m.content or '')[:200],
             } for m in recent_rows],
@@ -648,24 +673,37 @@ class Manager:
         }
 
     def _agent_enabled(self, triggers: dict, chat_id: str) -> bool:
+        chat_id = str(chat_id)
         include = [str(c) for c in triggers.get('include_chats') or []]
         exclude = [str(c) for c in triggers.get('exclude_chats') or []]
-        return chat_id not in exclude and (not include or chat_id in include)
+        if chat_id in exclude:
+            return False
+        if triggers.get('allow_all_chats', False):
+            return True
+        return chat_id in include
 
     def chats(self, account_id: str) -> list:
         account_id = self.require(account_id)
         me = LarkAuth(account_id).user_id
         cfg = accounts.get_settings(account_id)
+        meta = accounts.read_meta(account_id)
         triggers = cfg['triggers']
         muted = {str(c) for c in (cfg.get('muted_chats') or [])}
-        unread = {str(c) for c in (accounts.read_meta(account_id).get('unread_chats') or [])}
+        unread = {str(c) for c in (meta.get('unread_chats') or [])}
+        aliases = {str(k): str(v).strip() for k, v in (meta.get('chat_aliases') or {}).items() if str(v).strip()}
         raw = self.storage(account_id).chat_summaries(me=me)
         out = [c for c in raw if str(c['chat_id']) not in muted]
         for c in out:
-            kind, ident = ('user', c['peer_id']) if c['chat_type'] == 1 and c['peer_id'] else ('chat', c['chat_id'])
+            cid = str(c['chat_id'])
+            kind, ident = ('user', c['peer_id']) if c['chat_type'] == 1 and c['peer_id'] else ('chat', cid)
             c['avatar'] = f'/api/accounts/{account_id}/avatars/{kind}/{ident}'
-            c['agent_enabled'] = self._agent_enabled(triggers, c['chat_id'])
-            c['unread'] = str(c['chat_id']) in unread
+            c['agent_enabled'] = self._agent_enabled(triggers, cid)
+            c['unread'] = cid in unread
+            raw_name = c.get('name') or ''
+            alias = aliases.get(cid, '')
+            c['raw_name'] = raw_name
+            c['alias'] = alias
+            c['name'] = alias or raw_name
         return out
 
     def topics(self, account_id: str, chat_id: str) -> list:
