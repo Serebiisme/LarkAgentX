@@ -18,12 +18,82 @@ from ..agent.backend import BACKENDS
 from ..auth import AuthExpired, LarkAuth
 from ..client import LarkClient
 from ..listener import Listener
+from ..media import download as download_media, extract_resource_key, message_resource_url
 from ..region import REGIONS, get_region
 from ..storage import Storage
 from .login import LoginFlow
 
 
 _ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_IMG_KEY_RE = re.compile(r'imageKey=([^\s)]+)')
+_STICKER_KEY_RE = re.compile(r'\bkey=([^\s)]+)')
+_DIM_RE = re.compile(r'\((\d+)x(\d+)\)')
+_MEDIA_MAX_BYTES = 20 * 1024 * 1024
+
+
+def _sniff_image_mime(data: bytes, fallback: str = '') -> str:
+    if data.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    if data.startswith(b'BM'):
+        return 'image/bmp'
+    ct = (fallback or '').split(';', 1)[0].strip().lower()
+    if ct.startswith('image/'):
+        return ct
+    return 'application/octet-stream'
+
+
+def _parse_media_meta(msg) -> dict:
+    """从 Message 行提取图片/表情包下载 key 与宽高；非图片/表情包返回空 dict。"""
+    import json as _json
+    tname = (msg.msg_type_name or '').upper()
+    mtype = int(msg.msg_type or 0)
+    if tname == 'IMAGE' or mtype == 5:
+        kind = 'image'
+        mtype = 5
+    elif tname == 'STICKER' or mtype == 10:
+        kind = 'sticker'
+        mtype = 10
+    else:
+        return {}
+    data = {}
+    if msg.content_data:
+        try:
+            parsed = _json.loads(msg.content_data)
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            data = {}
+    key = extract_resource_key(mtype, data)
+    if not key:
+        text = msg.content or ''
+        m = _IMG_KEY_RE.search(text) if kind == 'image' else _STICKER_KEY_RE.search(text)
+        key = m.group(1) if m else ''
+    if not key:
+        return {}
+    width = height = 0
+    if kind == 'image':
+        v2 = data.get('imageV2') or {}
+        for variant in v2.get('variants') or []:
+            if variant.get('type') == 1:
+                sz = variant.get('size') or {}
+                width, height = int(sz.get('width') or 0), int(sz.get('height') or 0)
+                break
+        if not width:
+            orig = (data.get('image') or {}).get('origin') or {}
+            width, height = int(orig.get('width') or 0), int(orig.get('height') or 0)
+        if not width:
+            dm = _DIM_RE.search(msg.content or '')
+            if dm:
+                width, height = int(dm.group(1)), int(dm.group(2))
+    else:
+        width, height = int(data.get('width') or 0), int(data.get('height') or 0)
+    return {'kind': kind, 'key': key, 'width': width, 'height': height}
 _HHMM = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
 _WEEKDAY_NAMES = {1: '周一', 2: '周二', 3: '周三', 4: '周四', 5: '周五', 6: '周六', 7: '周日'}
 DEFAULT_SCHEDULE = {
@@ -695,6 +765,43 @@ class Manager:
         self._avatar_miss[(account_id, name)] = time.time() + self.AVATAR_RETRY
         return (path.read_bytes(), ctype) if path else (b'', '')
 
+    def message_media(self, account_id: str, message_id: int) -> tuple:
+        """下载并缓存消息中的图片/表情包，返回 (字节, content-type)。在线程里调。"""
+        account_id = self.require(account_id)
+        msg = self.storage(account_id).get_message(message_id)
+        if not msg:
+            return (b'', '')
+        meta = _parse_media_meta(msg)
+        key = meta.get('key')
+        if not key:
+            return (b'', '')
+        cache_dir = accounts.home_of(account_id) / 'cache' / 'media'
+        cache_id = hashlib.sha1(f'{msg.msg_id}:{key}'.encode('utf-8')).hexdigest()[:24]
+        bin_path = cache_dir / f'{cache_id}.bin'
+        if bin_path.is_file() and bin_path.stat().st_size > 0:
+            data = bin_path.read_bytes()
+            return (data, _sniff_image_mime(data))
+        try:
+            auth = LarkAuth(account_id)
+            if not auth.cookies:
+                return (b'', '')
+            url = message_resource_url(str(msg.msg_id), key, str(msg.chat_id), host=auth.region.file_host)
+            data, ctype = download_media(auth, url, max_bytes=_MEDIA_MAX_BYTES)
+        except Exception as e:
+            logger.bind(account=account_id).debug(f'下载消息媒体失败 (id={message_id}): {e}')
+            return (b'', '')
+        if not data:
+            return (b'', '')
+        mime = _sniff_image_mime(data, ctype)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = cache_dir / f'{cache_id}.tmp'
+            tmp_path.write_bytes(data)
+            tmp_path.replace(bin_path)
+        except Exception:
+            pass
+        return (data, mime)
+
     # ---------- 网页上的操作 ----------
     def send_message(self, account_id: str, chat_id: str, text: str, root_id: str = None) -> dict:
         """从网页发一条消息。在线程里调。先落库再让回显补全,和 lark send 同一套。"""
@@ -879,13 +986,25 @@ class Manager:
         st = self.storage(account_id)
         rows, has_more = st.chat_page(chat_id, anchor=anchor, before=before, limit=limit)
         by_agent = st.agent_sent_ids(m.msg_id for m in rows if m.direction == 'out')
-        return {
-            'has_more': has_more,
-            'messages': [{
+        items = []
+        for m in rows:
+            item = {
                 'id': m.id, 'msg_id': m.msg_id, 'time': m.create_time, 'direction': m.direction,
                 'sender': m.sender_name or m.sender_id, 'sender_id': m.sender_id, 'type': m.msg_type_name,
                 'content': m.content or '', 'anchor': m.anchor or '', 'agent': m.msg_id in by_agent,
-            } for m in rows],
+            }
+            mm = _parse_media_meta(m)
+            if mm:
+                item['media'] = {
+                    'kind': mm['kind'],
+                    'url': f'/api/accounts/{account_id}/media/{m.id}',
+                    'width': mm['width'],
+                    'height': mm['height'],
+                }
+            items.append(item)
+        return {
+            'has_more': has_more,
+            'messages': items,
         }
 
     def outbound_messages(self, account_id: str, source: str = 'all', days: int = 0, before: tuple = None, limit: int = 50) -> dict:

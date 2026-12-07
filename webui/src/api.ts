@@ -82,6 +82,13 @@ export interface Topic {
   title: string
 }
 
+export interface MessageMedia {
+  kind: 'image' | 'sticker'
+  url: string
+  width?: number
+  height?: number
+}
+
 export interface Message {
   id: number
   msg_id: string
@@ -93,6 +100,7 @@ export interface Message {
   content: string
   anchor: string
   agent: boolean
+  media?: MessageMedia
 }
 
 export interface OutboundMessage {

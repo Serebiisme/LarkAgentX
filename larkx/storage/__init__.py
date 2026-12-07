@@ -264,6 +264,13 @@ class Storage:
         finally:
             s.close()
 
+    def get_message(self, row_id: int):
+        s = self.Session()
+        try:
+            return s.query(Message).filter(Message.id == int(row_id)).first()
+        finally:
+            s.close()
+
     def session_get(self, session_key: str):
         s = self.Session()
         try:

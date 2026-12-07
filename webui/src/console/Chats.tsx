@@ -1,6 +1,6 @@
-import { ArrowDownToLine, BellOff, Eraser, Loader2, Mail, MailOpen, MessagesSquare, Pencil, Search, Send } from 'lucide-react'
+import { ArrowDownToLine, BellOff, Eraser, Loader2, Mail, MailOpen, MessagesSquare, Pencil, RotateCw, Search, Send } from 'lucide-react'
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type Account, type Chat, type Message, type Topic, api, enc } from '../api'
+import { type Account, type Chat, type Message, type MessageMedia, type Topic, api, enc } from '../api'
 import { Link, navigate } from '../router'
 import { Avatar, Button, ContextMenuContent, ContextMenuItem, ContextMenuRoot, ContextMenuSeparator, ContextMenuTrigger, Dialog, Empty, Field, Input, Switch, Tag, Tip, attempt, cn, fmtDay, fmtTime, toast, typeLabel, usePoll } from '../ui'
 
@@ -248,6 +248,73 @@ function byTime(x: Message, y: Message) {
   return x.time - y.time || x.id - y.id
 }
 
+function MediaBubble({ m, out, onPreview }: { m: Message; out: boolean; onPreview: (media: MessageMedia) => void }) {
+  const media = m.media!
+  const [failed, setFailed] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const src = retry > 0 ? `${media.url}?r=${retry}` : media.url
+  const isSticker = media.kind === 'sticker'
+
+  if (failed) {
+    return (
+      <div className={cn('rounded-md px-3 py-2 text-small break-words whitespace-pre-wrap text-fg-3', out ? 'bg-accent-soft' : 'bg-fill-2')}>
+        <div>{m.content || typeLabel(m.type)}</div>
+        <button
+          type="button"
+          onClick={() => {
+            setFailed(false)
+            setLoaded(false)
+            setRetry((n) => n + 1)
+          }}
+          className="mt-1.5 inline-flex items-center gap-1 text-caption font-medium text-accent hover:underline"
+        >
+          <RotateCw className="size-3" />
+          重新加载{isSticker ? '表情包' : '图片'}
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onPreview({ ...media, url: src })}
+      className={cn(
+        'group relative block overflow-hidden rounded-md text-left transition-opacity focus:outline-none focus:ring-2 focus:ring-accent-ring',
+        isSticker ? 'bg-transparent' : 'bg-fill-2 ring-1 ring-line-1',
+      )}
+      title={isSticker ? '点击查看大图' : '点击放大查看图片'}
+    >
+      {!loaded && (
+        <div
+          className={cn(
+            'flex items-center justify-center text-caption text-fg-4',
+            isSticker ? 'size-28 rounded-md bg-fill-2' : 'h-32 w-48 bg-fill-2',
+          )}
+        >
+          <Loader2 className="size-4 spin" />
+        </div>
+      )}
+      <img
+        src={src}
+        alt={isSticker ? '表情包' : '图片'}
+        loading="lazy"
+        onLoad={(e) => {
+          if (e.currentTarget.src.startsWith('data:image/gif;base64,R0lGODlhAQABAI')) return
+          setLoaded(true)
+        }}
+        onError={() => setFailed(true)}
+        className={cn(
+          'block rounded-md object-contain',
+          isSticker ? 'max-h-40 max-w-44' : 'max-h-72 max-w-[320px] min-h-10 min-w-14 cursor-zoom-in',
+          !loaded && 'hidden',
+        )}
+      />
+    </button>
+  )
+}
+
 function Thread({ account: a, chatId, chat, onChanged }: { account: Account; chatId: string; chat?: Chat; onChanged: () => void }) {
   const [msgs, setMsgs] = useState<Message[] | null>(null)
   const [hasMore, setHasMore] = useState(false)
@@ -256,6 +323,7 @@ function Thread({ account: a, chatId, chat, onChanged }: { account: Account; cha
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [pulling, setPulling] = useState(false)
+  const [previewMedia, setPreviewMedia] = useState<MessageMedia | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const keepFrom = useRef<number | null>(null)
@@ -422,9 +490,15 @@ function Thread({ account: a, chatId, chat, onChanged }: { account: Account; cha
                     {!grouped && !out && <span className="mb-1 text-caption text-fg-3">{m.sender}</span>}
                     {!grouped && out && m.agent && <span className="mb-1 text-caption text-fg-3">Agent</span>}
                     <Tip label={fmtTime(m.time)}>
-                      <div className={cn('rounded-md px-3 py-2 text-body break-words whitespace-pre-wrap', out ? 'bg-accent-soft' : 'bg-fill-2', isMedia(m) && 'text-fg-3 italic')}>
-                        {m.content || typeLabel(m.type)}
-                      </div>
+                      {m.media ? (
+                        <div>
+                          <MediaBubble m={m} out={out} onPreview={setPreviewMedia} />
+                        </div>
+                      ) : (
+                        <div className={cn('rounded-md px-3 py-2 text-body break-words whitespace-pre-wrap', out ? 'bg-accent-soft' : 'bg-fill-2', isMedia(m) && 'text-fg-3 italic')}>
+                          {m.content || typeLabel(m.type)}
+                        </div>
+                      )}
                     </Tip>
                   </div>
                 </div>
@@ -449,6 +523,27 @@ function Thread({ account: a, chatId, chat, onChanged }: { account: Account; cha
           </Button>
         </div>
       </div>
+      <Dialog
+        open={!!previewMedia}
+        onClose={() => setPreviewMedia(null)}
+        title={previewMedia?.kind === 'sticker' ? '表情包预览' : '图片预览'}
+        width="max-w-4xl"
+      >
+        {previewMedia && (
+          <div className="flex flex-col items-center gap-2">
+            <img
+              src={previewMedia.url}
+              alt={previewMedia.kind === 'sticker' ? '表情包' : '图片'}
+              className="max-h-[75dvh] max-w-full rounded-md object-contain"
+            />
+            {Boolean(previewMedia.width && previewMedia.height) && (
+              <span className="tabular text-caption text-fg-3">
+                原始尺寸：{previewMedia.width} × {previewMedia.height}
+              </span>
+            )}
+          </div>
+        )}
+      </Dialog>
     </section>
   )
 }

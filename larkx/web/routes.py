@@ -61,6 +61,13 @@ def build_router(mgr: Manager, auth_required: bool) -> APIRouter:
             return Response(status_code=404, headers={'Cache-Control': 'no-store'})
         return Response(data, media_type=ctype, headers={'Cache-Control': 'private, max-age=3600'})
 
+    @r.get('/accounts/{account_id}/media/{message_id}')
+    async def message_media(account_id: str, message_id: int):
+        data, ctype = await asyncio.to_thread(mgr.message_media, account_id, message_id)
+        if not data:
+            return Response(status_code=404, headers={'Cache-Control': 'no-store'})
+        return Response(data, media_type=ctype, headers={'Cache-Control': 'private, max-age=86400'})
+
     @r.post('/accounts/{account_id}/start')
     async def start(account_id: str):
         return await mgr.start(account_id)
