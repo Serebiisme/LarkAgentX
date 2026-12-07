@@ -3,6 +3,17 @@
 export type AccountState =
   | 'no_login' | 'stopped' | 'idle' | 'starting' | 'connecting' | 'running' | 'reconnecting' | 'login_required' | 'error'
 
+export interface AccountSchedule {
+  enabled: boolean
+  start_time: string
+  stop_enabled: boolean
+  stop_time: string
+  days: number[]
+  days_label: string
+  next_start: string
+  next_stop: string
+}
+
 export interface Account {
   id: string
   name: string
@@ -20,6 +31,7 @@ export interface Account {
   backend: string
   memory: boolean
   queue: { busy: number; queued: number }
+  schedule?: AccountSchedule
 }
 
 export interface Meta {

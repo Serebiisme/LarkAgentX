@@ -7,7 +7,7 @@ from fastapi.responses import Response
 
 from ..auth import AuthExpired
 from .manager import Manager, NotFound
-from .schemas import AccountCreate, AddAccount, ChatAgentIn, ChatAliasIn, ChatMuteIn, ChatUnreadIn, CookieLogin, HistoryIn, LoginStart, MemoryIn, ResetIn, SendIn, SettingsIn
+from .schemas import AccountCreate, AccountScheduleIn, AddAccount, ChatAgentIn, ChatAliasIn, ChatMuteIn, ChatUnreadIn, CookieLogin, HistoryIn, LoginStart, MemoryIn, ResetIn, SendIn, SettingsIn
 
 _CURSOR = re.compile(r'^(\d+)_(\d+)$')
 _IDENT = r'^[A-Za-z0-9_-]{1,64}$'
@@ -80,6 +80,14 @@ def build_router(mgr: Manager, auth_required: bool) -> APIRouter:
     @r.put('/accounts/{account_id}/settings')
     async def put_settings(account_id: str, body: SettingsIn):
         return mgr.save_settings(account_id, body.model_dump())
+
+    @r.get('/accounts/{account_id}/schedule')
+    async def get_schedule(account_id: str):
+        return mgr.get_schedule(account_id)
+
+    @r.put('/accounts/{account_id}/schedule')
+    async def put_schedule(account_id: str, body: AccountScheduleIn):
+        return mgr.save_schedule(account_id, body.model_dump())
 
     @r.post('/accounts/{account_id}/login/qr')
     async def login_qr(account_id: str, body: LoginStart = None):

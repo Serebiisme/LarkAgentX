@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from loguru import logger
 
@@ -24,6 +24,76 @@ from .login import LoginFlow
 
 
 _ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_HHMM = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
+_WEEKDAY_NAMES = {1: '周一', 2: '周二', 3: '周三', 4: '周四', 5: '周五', 6: '周六', 7: '周日'}
+DEFAULT_SCHEDULE = {
+    'enabled': False,
+    'start_time': '09:00',
+    'stop_enabled': False,
+    'stop_time': '19:00',
+    'days': [1, 2, 3, 4, 5],
+}
+
+
+def _clean_days(days) -> list:
+    if not isinstance(days, (list, tuple, set)):
+        return list(DEFAULT_SCHEDULE['days'])
+    out = sorted({int(d) for d in days if isinstance(d, int) and 1 <= d <= 7})
+    return out
+
+
+def _days_label(days: list) -> str:
+    if days == [1, 2, 3, 4, 5, 6, 7]:
+        return '每天'
+    if days == [1, 2, 3, 4, 5]:
+        return '工作日'
+    if days == [6, 7]:
+        return '周末'
+    return '、'.join(_WEEKDAY_NAMES[d] for d in days if d in _WEEKDAY_NAMES) or '未选择'
+
+
+def _next_trigger_label(hhmm: str, days: list, now: datetime = None) -> str:
+    if not days or not _HHMM.match(hhmm or ''):
+        return ''
+    now = now or datetime.now()
+    hour, minute = (int(x) for x in hhmm.split(':'))
+    for offset in range(0, 8):
+        cand_date = now.date() + timedelta(days=offset)
+        if cand_date.isoweekday() not in days:
+            continue
+        cand_dt = datetime(cand_date.year, cand_date.month, cand_date.day, hour, minute)
+        if cand_dt > now:
+            if offset == 0:
+                return f'今天 {hhmm}'
+            if offset == 1:
+                return f'明天 {hhmm}'
+            return f'{_WEEKDAY_NAMES[cand_date.isoweekday()]} {hhmm}'
+    return ''
+
+
+def _normalize_schedule(raw: dict, now: datetime = None) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    enabled = bool(raw.get('enabled', False))
+    start_time = str(raw.get('start_time') or DEFAULT_SCHEDULE['start_time']).strip()
+    if not _HHMM.match(start_time):
+        start_time = DEFAULT_SCHEDULE['start_time']
+    stop_enabled = bool(raw.get('stop_enabled', False))
+    stop_time = str(raw.get('stop_time') or DEFAULT_SCHEDULE['stop_time']).strip()
+    if not _HHMM.match(stop_time):
+        stop_time = DEFAULT_SCHEDULE['stop_time']
+    days = _clean_days(raw.get('days')) if 'days' in raw else list(DEFAULT_SCHEDULE['days'])
+    if not days:
+        days = list(DEFAULT_SCHEDULE['days'])
+    return {
+        'enabled': enabled,
+        'start_time': start_time,
+        'stop_enabled': stop_enabled,
+        'stop_time': stop_time,
+        'days': days,
+        'days_label': _days_label(days),
+        'next_start': _next_trigger_label(start_time, days, now=now) if enabled else '',
+        'next_stop': _next_trigger_label(stop_time, days, now=now) if (enabled and stop_enabled) else '',
+    }
 
 
 def _plain(text) -> str:
@@ -83,6 +153,8 @@ class Manager:
         self._runtime_cache = {}
         self._names = {}
         self._loop = None
+        self._sched_task = None
+        self._sched_fired = {}
         self._sink_id = logger.add(self.logs.sink, level='INFO', format='{message}')
 
     # ---------- 账号 ----------
@@ -133,6 +205,7 @@ class Manager:
             'memory': bool(settings['memory_enabled']),
             'queue': listener.stats() if listener else {'busy': 0, 'queued': 0},
             'login': login.snapshot() if login and not login.done else None,
+            'schedule': self.get_schedule(account_id),
         }
 
     def list(self) -> list:
@@ -266,6 +339,39 @@ class Manager:
         accounts.update_meta(account_id, name=data['remark'].strip(), autostart=data['autostart'])
         accounts.save_settings(account_id, data)
         return {'applied': self._apply_running(account_id)}
+
+    def get_schedule(self, account_id: str, now: datetime = None) -> dict:
+        account_id = self.require(account_id)
+        meta = accounts.read_meta(account_id)
+        return _normalize_schedule(meta.get('schedule'), now=now)
+
+    def save_schedule(self, account_id: str, data: dict) -> dict:
+        """保存账号定时开启（及可选定时停止）计划。"""
+        account_id = self.require(account_id)
+        enabled = bool(data.get('enabled', False))
+        start_time = str(data.get('start_time') or DEFAULT_SCHEDULE['start_time']).strip()
+        stop_enabled = bool(data.get('stop_enabled', False))
+        stop_time = str(data.get('stop_time') or DEFAULT_SCHEDULE['stop_time']).strip()
+        days = _clean_days(data.get('days'))
+        if not _HHMM.match(start_time):
+            raise ValueError('开启时间格式无效，请使用 HH:MM')
+        if not _HHMM.match(stop_time):
+            raise ValueError('停止时间格式无效，请使用 HH:MM')
+        if enabled and not days:
+            raise ValueError('请至少选择一个重复日期')
+        if enabled and stop_enabled and start_time == stop_time:
+            raise ValueError('定时开启和定时停止时间不能相同')
+        stored = {
+            'enabled': enabled,
+            'start_time': start_time,
+            'stop_enabled': stop_enabled,
+            'stop_time': stop_time,
+            'days': days or list(DEFAULT_SCHEDULE['days']),
+        }
+        accounts.update_meta(account_id, schedule=stored)
+        self._sched_fired.pop((account_id, 'start'), None)
+        self._sched_fired.pop((account_id, 'stop'), None)
+        return self.get_schedule(account_id)
 
     def _apply_running(self, account_id: str) -> bool:
         """保存即生效:把新配置热更新进运行中的监听,不用重启(重启会丢掉排队中的消息)。"""
@@ -421,7 +527,64 @@ class Manager:
                 except Exception as e:
                     logger.bind(account=account_id).error(f'自启失败: {e}')
 
+    def start_scheduler(self):
+        if self._sched_task and not self._sched_task.done():
+            return
+        self._sched_task = asyncio.create_task(self._scheduler_loop())
+
+    async def _scheduler_loop(self):
+        while True:
+            try:
+                await self._check_schedules()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f'定时开启调度检查异常: {e}')
+            await asyncio.sleep(10)
+
+    async def _check_schedules(self, now: datetime = None):
+        now = now or datetime.now()
+        weekday = now.isoweekday()
+        hhmm = now.strftime('%H:%M')
+        slot = now.strftime('%Y-%m-%d %H:%M')
+        for account_id in accounts.list_ids():
+            meta = accounts.read_meta(account_id)
+            if meta.get('pending'):
+                continue
+            sched = _normalize_schedule(meta.get('schedule'), now=now)
+            if not sched['enabled'] or weekday not in sched['days']:
+                continue
+            listener = self.listeners.get(account_id)
+            running = bool(listener and listener.active)
+            login = self.logins.get(account_id)
+            logging_in = bool(login and not login.done)
+            if hhmm == sched['start_time'] and self._sched_fired.get((account_id, 'start')) != slot:
+                self._sched_fired[(account_id, 'start')] = slot
+                if not running and not logging_in and LarkAuth(account_id).cookies:
+                    try:
+                        await self.start(account_id)
+                        logger.bind(account=account_id).info(f'定时开启：已按计划（{hhmm}）自动启动账号')
+                    except Exception as e:
+                        logger.bind(account=account_id).warning(f'定时开启失败: {e}')
+            if (
+                sched['stop_enabled']
+                and sched['stop_time'] != sched['start_time']
+                and hhmm == sched['stop_time']
+                and self._sched_fired.get((account_id, 'stop')) != slot
+            ):
+                self._sched_fired[(account_id, 'stop')] = slot
+                if running:
+                    try:
+                        await self.stop(account_id)
+                        logger.bind(account=account_id).info(f'定时停止：已按计划（{hhmm}）自动停止账号')
+                    except Exception as e:
+                        logger.bind(account=account_id).warning(f'定时停止失败: {e}')
+
     async def shutdown(self):
+        if self._sched_task and not self._sched_task.done():
+            self._sched_task.cancel()
+            await asyncio.gather(self._sched_task, return_exceptions=True)
+        self._sched_task = None
         for account_id in list(self.listeners):
             await self.stop(account_id)
         for account_id in list(self.logins):

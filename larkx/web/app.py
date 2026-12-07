@@ -64,6 +64,7 @@ def create_app(token: str = '', autostart: bool = True, manager: Manager = None)
 
     @asynccontextmanager
     async def lifespan(app):
+        mgr.start_scheduler()
         if autostart:
             await mgr.autostart_all()
         yield

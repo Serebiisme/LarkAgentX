@@ -96,3 +96,11 @@ class MemoryIn(BaseModel):
 
 class LoginIn(BaseModel):
     token: str = Field(..., max_length=500)
+
+
+class AccountScheduleIn(BaseModel):
+    enabled: bool = False
+    start_time: str = Field('09:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+    stop_enabled: bool = False
+    stop_time: str = Field('19:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+    days: List[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5], max_length=7)

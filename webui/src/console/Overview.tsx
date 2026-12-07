@@ -1,9 +1,9 @@
-import { AlertCircle, ArrowRight, ArrowUpRight, BellOff, Bot, ChevronDown, ChevronUp, Loader2, Play, RotateCw, Square, Trash2, User } from 'lucide-react'
+import { AlertCircle, ArrowRight, ArrowUpRight, BellOff, Bot, ChevronDown, ChevronUp, Clock, Loader2, Play, RotateCw, Square, Trash2, User } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type Account, type OutboundMessage, type OutboundPage, type Overview as OverviewData, type Task, api, enc } from '../api'
+import { type Account, type AccountSchedule, type OutboundMessage, type OutboundPage, type Overview as OverviewData, type Task, api, enc } from '../api'
 import { Link, navigate } from '../router'
 import { useConsole } from '../store'
-import { AccountAvatar, Avatar, Button, Card, Dialog, Empty, Seg, StateBadge, Tag, attempt, cn, fmtTime, isActive, toast, typeLabel, usePoll } from '../ui'
+import { AccountAvatar, Avatar, Button, Card, Dialog, Empty, Field, Input, Seg, StateBadge, SwitchRow, Tag, attempt, cn, fmtTime, isActive, toast, typeLabel, usePoll } from '../ui'
 import { LoginPanel } from './Login'
 
 const BACKEND_LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', none: '未接入 Agent' }
@@ -359,10 +359,203 @@ function Tasks({ account: a }: { account: Account }) {
   )
 }
 
+const WEEKDAYS: { id: number; short: string; label: string }[] = [
+  { id: 1, short: '一', label: '周一' },
+  { id: 2, short: '二', label: '周二' },
+  { id: 3, short: '三', label: '周三' },
+  { id: 4, short: '四', label: '周四' },
+  { id: 5, short: '五', label: '周五' },
+  { id: 6, short: '六', label: '周六' },
+  { id: 7, short: '日', label: '周日' },
+]
+
+function formatDaysLabel(days: number[]): string {
+  const sorted = [...days].sort((a, b) => a - b)
+  if (sorted.length === 7) return '每天'
+  if (sorted.join(',') === '1,2,3,4,5') return '工作日'
+  if (sorted.join(',') === '6,7') return '周末'
+  return sorted.map((d) => WEEKDAYS.find((w) => w.id === d)?.label ?? '').filter(Boolean).join('、') || '未选择'
+}
+
+function ScheduleDialog({
+  account: a,
+  open,
+  onClose,
+  onSaved,
+}: {
+  account: Account
+  open: boolean
+  onClose: () => void
+  onSaved: () => Promise<void>
+}) {
+  const initial: AccountSchedule = a.schedule ?? {
+    enabled: false,
+    start_time: '09:00',
+    stop_enabled: false,
+    stop_time: '19:00',
+    days: [1, 2, 3, 4, 5],
+    days_label: '工作日',
+    next_start: '',
+    next_stop: '',
+  }
+  const [enabled, setEnabled] = useState(initial.enabled)
+  const [startTime, setStartTime] = useState(initial.start_time || '09:00')
+  const [stopEnabled, setStopEnabled] = useState(initial.stop_enabled)
+  const [stopTime, setStopTime] = useState(initial.stop_time || '19:00')
+  const [days, setDays] = useState<number[]>(initial.days.length ? initial.days : [1, 2, 3, 4, 5])
+  const [saving, setSaving] = useState(false)
+
+  const toggleDay = (id: number) => {
+    setDays((cur) => (cur.includes(id) ? cur.filter((d) => d !== id) : [...cur, id].sort((x, y) => x - y)))
+  }
+
+  const sameDays = (target: number[]) =>
+    days.length === target.length && target.every((d) => days.includes(d))
+
+  const invalidDays = enabled && days.length === 0
+  const sameTime = enabled && stopEnabled && startTime === stopTime
+
+  const save = () => attempt(async () => {
+    if (saving || invalidDays || sameTime) return
+    setSaving(true)
+    try {
+      const saved = await api<AccountSchedule>('PUT', `/accounts/${enc(a.id)}/schedule`, {
+        enabled,
+        start_time: startTime,
+        stop_enabled: stopEnabled,
+        stop_time: stopTime,
+        days,
+      })
+      await onSaved()
+      onClose()
+      if (saved.enabled) {
+        toast(`已启用定时开启（${saved.days_label} ${saved.start_time}${saved.stop_enabled ? ` – ${saved.stop_time}` : ''}）`)
+      } else {
+        toast('已关闭定时开启')
+      }
+    } finally {
+      setSaving(false)
+    }
+  })
+
+  return (
+    <Dialog open={open} onClose={onClose} title="定时开启配置">
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        <div className="rounded-md bg-fill-1 px-3.5 ring-1 ring-line-1">
+          <SwitchRow
+            title="启用定时开启"
+            hint="到点后自动启动当前账号；需本机服务保持运行且账号已完成登录。"
+            checked={enabled}
+            onChange={setEnabled}
+          />
+        </div>
+
+        <div className={cn('flex flex-col gap-4 transition-opacity', !enabled && 'opacity-55')}>
+          <Field label="开启时间" hint="按本机时间触发（24 小时制）。">
+            <Input
+              type="time"
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value || '09:00')}
+              className="w-40 tabular"
+            />
+          </Field>
+
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-small font-medium text-fg-1">重复周期</span>
+              <div className="flex items-center gap-1">
+                {[
+                  { label: '每天', value: [1, 2, 3, 4, 5, 6, 7] },
+                  { label: '工作日', value: [1, 2, 3, 4, 5] },
+                  { label: '周末', value: [6, 7] },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setDays(preset.value)}
+                    className={cn(
+                      'press h-6 rounded-full px-2.5 text-caption',
+                      sameDays(preset.value) ? 'bg-invert text-invert-fg' : 'bg-fill-2 text-fg-2 hover:text-fg-1',
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-7 gap-1.5">
+              {WEEKDAYS.map((w) => {
+                const active = days.includes(w.id)
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => toggleDay(w.id)}
+                    aria-pressed={active}
+                    className={cn(
+                      'press h-8 rounded-sm text-small font-medium',
+                      active ? 'bg-accent text-accent-fg' : 'bg-fill-2 text-fg-2 hover:bg-fill-3 hover:text-fg-1',
+                    )}
+                  >
+                    {w.short}
+                  </button>
+                )
+              })}
+            </div>
+            {invalidDays && <p className="text-caption text-danger">请至少选择一个重复日期。</p>}
+          </div>
+
+          <div className="rounded-md bg-fill-1 px-3.5 ring-1 ring-line-1">
+            <SwitchRow
+              title="同时设置定时停止（可选）"
+              hint="到点后自动停止该账号，适合仅在工作时段运行。"
+              checked={stopEnabled}
+              onChange={setStopEnabled}
+            />
+            {stopEnabled && (
+              <div className="border-t border-line-1 pt-2.5 pb-3.5">
+                <Field label="停止时间">
+                  <Input
+                    type="time"
+                    value={stopTime}
+                    onChange={(e) => setStopTime(e.target.value || '19:00')}
+                    className="w-40 tabular"
+                  />
+                </Field>
+                {sameTime && <p className="mt-1.5 text-caption text-danger">定时开启和定时停止时间不能相同。</p>}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-sm bg-fill-2 px-3 py-2 text-caption text-fg-2">
+          {enabled
+            ? `计划预览：${formatDaysLabel(days)} ${startTime} 自动开启${stopEnabled ? `，${stopTime} 自动停止` : ''}。`
+            : '当前未启用定时开启，账号仅支持手动启停或随服务自启。'}
+        </div>
+
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="secondary" disabled={saving} onClick={onClose}>取消</Button>
+          <Button variant="primary" type="submit" disabled={saving || invalidDays || sameTime}>
+            {saving ? '保存中…' : '保存'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 export function Overview({ account: a }: { account: Account }) {
   const { refresh } = useConsole()
   const [data, setData] = useState<OverviewData | null>(null)
   const [login, setLogin] = useState(false)
+  const [scheduleOpen, setScheduleOpen] = useState(false)
   const [outboundOpen, setOutboundOpen] = useState(false)
   const [outboundInitialDays, setOutboundInitialDays] = useState<OutboundRange>('7')
   const load = () => api<OverviewData>('GET', `/accounts/${enc(a.id)}/overview`).then(setData).catch(() => {})
@@ -401,8 +594,28 @@ export function Overview({ account: a }: { account: Account }) {
               {[a.company, a.region_label, BACKEND_LABEL[a.backend] ?? a.backend].filter(Boolean).join(' · ')}
               {running && a.queue.busy + a.queue.queued > 0 && ` · 处理中 ${a.queue.busy}，排队 ${a.queue.queued}`}
             </p>
+            {a.schedule?.enabled && (
+              <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-caption text-accent">
+                <Clock className="size-3 shrink-0" />
+                <span>
+                  定时开启：{a.schedule.days_label} {a.schedule.start_time}
+                  {a.schedule.stop_enabled ? `（${a.schedule.stop_time} 停止）` : ''}
+                  {a.schedule.next_start ? ` · 下次开启 ${a.schedule.next_start}` : ''}
+                </span>
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => setScheduleOpen(true)}
+              className={cn(a.schedule?.enabled && 'bg-accent-soft text-accent ring-accent/35 hover:bg-accent-soft/80')}
+            >
+              <Clock />
+              {a.schedule?.enabled
+                ? `定时 ${a.schedule.start_time}${a.schedule.stop_enabled ? `–${a.schedule.stop_time}` : ''}`
+                : '定时开启'}
+            </Button>
             {running ? (
               <>
                 <Button onClick={() => act('restart')}><RotateCw />重启</Button>
@@ -482,6 +695,15 @@ export function Overview({ account: a }: { account: Account }) {
           )}
         </Card>
       </div>
+      {scheduleOpen && (
+        <ScheduleDialog
+          key={`${a.id}-${a.schedule?.enabled}-${a.schedule?.start_time}-${a.schedule?.stop_enabled}-${a.schedule?.stop_time}-${(a.schedule?.days ?? []).join(',')}`}
+          account={a}
+          open={scheduleOpen}
+          onClose={() => setScheduleOpen(false)}
+          onSaved={refresh}
+        />
+      )}
       {outboundOpen && (
         <OutboundAuditDialog
           key={`${a.id}-${outboundInitialDays}`}
